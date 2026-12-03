@@ -33,7 +33,7 @@ const MAX_ANALYZED_SECONDS: f64 = 4.0 * 3600.0;
 const MIN_ANALYZED_SECONDS: f64 = 15.0;
 const MIN_AUDIBLE_TRACK_P95_DB: f32 = -34.0;
 const MIN_AUDIBLE_ARC_PEAK_DB: f32 = -28.0;
-const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v2.1";
+const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v2.2";
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -1162,57 +1162,60 @@ pub(crate) fn analyze_features(
     }
 
     let candidates_considered = candidates.len();
-    let Some(best) = candidates
-        .into_iter()
-        .max_by(|a, b| a.score.total_cmp(&b.score))
-    else {
+    if candidates.is_empty() {
         return abstain("No clear highlight found", 0);
-    };
+    }
 
-    // 7. Strict abstention gate.
+    // 7. Strict abstention gate (evaluated per candidate before selecting the
+    //    highest-scoring valid arc, so a rejected artifact cannot shadow a real highlight).
     //    Shorter clips (15-25 s) need higher contrast so already-edited clips
     //    are not needlessly cut apart.
     let short_bonus = if total_duration < 25.0 { 0.12 } else { 0.0 };
-    if has_audio {
-        if best.arc_peak_rms_db < MIN_AUDIBLE_ARC_PEAK_DB {
-            return abstain(
-                "Candidate audio was too quiet to confirm a highlight",
-                candidates_considered,
-            );
+    let reject_reason = |c: &CandidateArc| -> Option<&'static str> {
+        if has_audio {
+            if c.arc_peak_rms_db < MIN_AUDIBLE_ARC_PEAK_DB {
+                return Some("Candidate audio was too quiet to confirm a highlight");
+            }
+            if c.live_video_ratio < 0.65 {
+                return Some("Activity occurred over mostly static frames");
+            }
+            if c.peak < 0.85 + short_bonus
+                || c.prominence < 0.28 + short_bonus * 0.5
+                || c.peak_prominence < 0.55 + short_bonus
+            {
+                return Some("No moment stood out strongly above the rest of the section");
+            }
+            // Require real audio dynamics PLUS localized visual contrast (accounting
+            // for solo no-mic gameplay where vocal_near == 0 scales audio_signal by 0.72),
+            // or a strong sustained audiovisual climax over live gameplay.
+            let bimodal = c.audio_evidence >= 0.35 && c.video_evidence >= 0.35;
+            let strong_visual_climax =
+                c.video_evidence >= 0.90 && c.audio_evidence >= 0.28 && c.live_video_ratio >= 0.85;
+            let strong_live_climax =
+                c.audio_evidence >= 1.20 && c.video_evidence >= 0.15 && c.live_video_ratio >= 0.85;
+            if !bimodal && !strong_visual_climax && !strong_live_climax {
+                return Some("Activity lacked both audio and visual confirmation");
+            }
+        } else if c.peak < 1.35 || c.prominence < 0.50 || c.peak_prominence < 0.85 {
+            return Some("No standout visual event found in silent recording");
         }
-        if best.live_video_ratio < 0.65 {
-            return abstain(
-                "Activity occurred over mostly static frames",
-                candidates_considered,
-            );
-        }
-        if best.peak < 0.85 + short_bonus
-            || best.prominence < 0.28 + short_bonus * 0.5
-            || best.peak_prominence < 0.55 + short_bonus
-        {
-            return abstain(
-                "No moment stood out strongly above the rest of the section",
-                candidates_considered,
-            );
-        }
-        // Require real audio dynamics PLUS either localized visual contrast or
-        // a very strong sustained audiovisual/vocal climax over live gameplay.
-        let bimodal = best.audio_evidence >= 0.45 && best.video_evidence >= 0.35;
-        let strong_live_climax = best.audio_evidence >= 1.25
-            && best.video_evidence >= 0.15
-            && best.live_video_ratio >= 0.85;
-        if !bimodal && !strong_live_climax {
-            return abstain(
-                "Activity lacked both audio and visual confirmation",
-                candidates_considered,
-            );
-        }
-    } else if best.peak < 1.35 || best.prominence < 0.50 || best.peak_prominence < 0.85 {
-        return abstain(
-            "No standout visual event found in silent recording",
-            candidates_considered,
-        );
-    }
+        None
+    };
+
+    let best = candidates
+        .iter()
+        .filter(|c| reject_reason(c).is_none())
+        .max_by(|a, b| a.score.total_cmp(&b.score))
+        .cloned();
+
+    let Some(best) = best else {
+        let top_rejected = candidates
+            .iter()
+            .max_by(|a, b| a.score.total_cmp(&b.score))
+            .and_then(reject_reason)
+            .unwrap_or("No clear highlight found");
+        return abstain(top_rejected, candidates_considered);
+    };
 
     // 8. Dialogue-safe & aftermath-aware boundary refinement.
     let (start_bin, end_bin) = refine_boundaries(
