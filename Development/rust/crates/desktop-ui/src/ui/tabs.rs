@@ -58,6 +58,19 @@ impl TabSlot {
         let library_selected = prepared.editor.metadata().sources.first().map(|s| s.id);
         let library_preview = selected.is_none() && library_selected.is_some();
         let dirty_cache = SavedProject::capture(&prepared.editor) != saved;
+        let playhead = prepared
+            .active_highlight
+            .as_ref()
+            .and_then(|hl| {
+                prepared
+                    .editor
+                    .timeline()
+                    .clips()
+                    .iter()
+                    .find(|c| c.id == hl.clip_id)
+                    .map(|c| c.timeline_start + (hl.start - c.source_in).max(0.0))
+            })
+            .unwrap_or(0.0);
         let highlight = highlight::HighlightState {
             active: prepared.active_highlight,
             ..Default::default()
@@ -72,7 +85,7 @@ impl TabSlot {
             library_selected,
             library_preview,
             search: String::new(),
-            playhead: 0.0,
+            playhead,
             zoom: 90.0,
             fit_timeline: true,
             waveforms: BTreeMap::new(),

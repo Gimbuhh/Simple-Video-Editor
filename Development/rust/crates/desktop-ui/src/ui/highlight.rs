@@ -193,9 +193,24 @@ impl EditorApp {
                         self.accept_highlight();
                     } else {
                         self.message.clear();
+                        if let Some(clip) = self
+                            .editor
+                            .timeline()
+                            .clips()
+                            .iter()
+                            .find(|c| c.id == clip_id)
+                        {
+                            let tl_start = clip.timeline_start + (start - clip.source_in).max(0.0);
+                            if self.background_launch {
+                                self.playhead = tl_start;
+                                self.request_key.clear();
+                            } else if !self.playing {
+                                self.seek(tl_start);
+                            }
+                        }
                         let dur = (end - start).max(0.0);
                         self.show_toast(format!(
-                            "Highlight found: {} – {} ({:.1}s)",
+                            "Highlight ready: {} – {} ({:.1}s) · Space to preview",
                             time(start),
                             time(end),
                             dur

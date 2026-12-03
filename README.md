@@ -41,10 +41,10 @@ See the [user guide](docs/user-guide.md) for Suggested highlight details, persis
 
 ## One-button Stream Deck & Shadowplay setup
 
-Press one button while gaming to save an NVIDIA Shadowplay Instant Replay and have Simple Video Editor catch the clip quietly in the background (minimized on your taskbar, without alt-tabbing your game) with the suggested highlight trim already applied. Pressing the button again during your session opens each new clip in a separate tab inside the same window.
+Press one button while gaming to save an NVIDIA Shadowplay Instant Replay and have Simple Video Editor catch the clip quietly in the background (minimized on your taskbar, without alt-tabbing your game) with the suggested highlight staged and the preview parked at its opening frame. Pressing the button again during your session opens each new clip in a separate tab inside the same window.
 
 1. Open **Simple Video Editor.exe**, click **…** (top right), and choose **Stream Deck setup…**.
-2. Confirm the auto-detected capture folder (it finds your Shadowplay recording folder automatically, or falls back to Windows Videos) and choose **Auto-trim to suggested highlight** (`Ctrl+Z` restores the full clip) or **Stage highlight overlay on the timeline for review**.
+2. Confirm the auto-detected capture folder (it finds your Shadowplay recording folder automatically, or falls back to Windows Videos) and keep **Stage for review** (default—press `Space` to preview the highlight, adjust handles if needed, or click **Accept**) or switch to **Auto-trim highlight** (`Ctrl+Z` restores the full clip).
 3. Click **Create Desktop shortcut**.
 4. In the Elgato Stream Deck app, drag a **Multi Action** onto an empty key and add two actions:
    - **System → Hotkey**: your NVIDIA Shadowplay **Save Instant Replay** shortcut (usually `Alt+F10`).

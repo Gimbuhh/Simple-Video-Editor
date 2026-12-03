@@ -2,6 +2,7 @@ use super::*;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 
+#[derive(Default)]
 pub(super) struct QuickClipDialog {
     pub open: bool,
     pub detected_folder: Option<PathBuf>,
@@ -9,19 +10,6 @@ pub(super) struct QuickClipDialog {
     pub auto_apply: bool,
     pub status: Option<(String, bool)>, // (message, is_error)
     pub icon_texture: Option<Option<egui::TextureHandle>>,
-}
-
-impl Default for QuickClipDialog {
-    fn default() -> Self {
-        Self {
-            open: false,
-            detected_folder: None,
-            custom_folder: None,
-            auto_apply: true,
-            status: None,
-            icon_texture: None,
-        }
-    }
 }
 
 fn locate_stream_deck_icon() -> Option<PathBuf> {
@@ -430,9 +418,22 @@ impl EditorApp {
                 let card_w = ((ui.available_width() - 8.0) * 0.5).max(160.0);
                 if mode_option_card(
                     ui,
+                    "mode-stage-review",
+                    !self.quick_clip.auto_apply,
+                    true,
+                    "Stage for review",
+                    "Parks the preview at the highlight start. Press Space to watch, tweak handles, or click Accept.",
+                    card_w,
+                )
+                .clicked()
+                {
+                    self.quick_clip.auto_apply = false;
+                }
+                if mode_option_card(
+                    ui,
                     "mode-auto-trim",
                     self.quick_clip.auto_apply,
-                    true,
+                    false,
                     "Auto-trim highlight",
                     "Applies the best moment automatically. Press Ctrl+Z anytime to restore the full clip.",
                     card_w,
@@ -440,19 +441,6 @@ impl EditorApp {
                 .clicked()
                 {
                     self.quick_clip.auto_apply = true;
-                }
-                if mode_option_card(
-                    ui,
-                    "mode-stage-review",
-                    !self.quick_clip.auto_apply,
-                    false,
-                    "Stage for review",
-                    "Marks the golden highlight bracket on the timeline so you can preview or adjust first.",
-                    card_w,
-                )
-                .clicked()
-                {
-                    self.quick_clip.auto_apply = false;
                 }
             });
 

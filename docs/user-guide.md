@@ -47,7 +47,7 @@ You can trigger an Instant Replay capture and have Simple Video Editor prepare t
 
 1. Open Simple Video Editor, click **…** (More options) at the top right, and choose **Stream Deck setup…**.
 2. Simple Video Editor automatically detects your NVIDIA Shadowplay recording folder (falling back to your Windows Videos folder), or you can click **Choose folder…** to pick a different folder.
-3. Choose whether caught clips should **Auto-trim to suggested highlight** (`Ctrl+Z` restores the full clip) or **Stage highlight overlay on the timeline for review**.
+3. Choose **Stage for review** (default—parks the preview at the highlight start so you can press `Space` to watch, adjust handles, or click **Accept**) or **Auto-trim highlight** (`Ctrl+Z` restores the full clip).
 4. Click **Create Desktop shortcut** (or **Copy command**).
 5. In the Elgato Stream Deck app, create a **Multi Action** with two steps:
    - **System → Hotkey**: your NVIDIA Shadowplay **Save Instant Replay** shortcut (usually `Alt+F10`).
@@ -66,7 +66,7 @@ For custom scripts or shortcuts, `Simple Video Editor.exe` supports these flags 
 | `--watch-new-clip [folder]` | Waits quietly before opening a window until a newly saved `.mp4`, `.mkv`, `.mov`, or `.m4v` recording finishes flushing inside your auto-detected Shadowplay / Windows Videos folder (or an explicit `[folder]`) and its game subfolders. Exits silently if no clip arrives within the timeout. |
 | `--watch-timeout <seconds>` | Sets how long `--watch-new-clip` waits (default `15`, clamped to `1..120`). |
 | `--add-to-timeline` | Places imported startup recordings directly on the timeline starting at `0:00`. |
-| `--suggest-highlight` | Implies `--add-to-timeline` and stages a Suggested highlight overlay on the first timeline section once imported. |
+| `--suggest-highlight` | Implies `--add-to-timeline`, stages a Suggested highlight overlay on the first timeline section once imported, and parks the playhead at the highlight start so `Space` previews it immediately. |
 | `--apply-suggestion` | Implies `--suggest-highlight` and automatically applies the suggested trim when one is found. Pressing `Ctrl+Z` after switching to the editor immediately restores the full recording. |
 
 Files written within the last few seconds before launch are included so launching right after the capture hotkey does not miss the new recording. If NVIDIA shows its overlay over the editor itself, see the [editor-only NVIDIA exclusion](nvidia-capture.md).
