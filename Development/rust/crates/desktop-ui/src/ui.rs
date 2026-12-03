@@ -723,6 +723,7 @@ impl EditorApp {
         }
         let resume = self.play_intent();
         self.stepping = None;
+        self.highlight.preview_end = None;
         self.request_key.clear();
         self.settling = None;
         self.scrub = Some(Scrub { owner, resume });
@@ -774,6 +775,7 @@ impl EditorApp {
         self.library_preview = false;
         self.scrub = None;
         self.playing = false;
+        self.highlight.preview_end = None;
         self.finish_seek(time, resume, (video && mode == 2).then_some(clip.id));
     }
     fn preview_duration(&self) -> f64 {

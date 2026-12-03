@@ -248,9 +248,10 @@ impl EditorApp {
         self.library_preview = false;
         self.selected_audio = None;
         self.selected = Some(clip.id);
+        self.playing = false;
+        self.scrub = None;
         self.highlight.preview_end = Some(tl_end);
-        self.seek(tl_start);
-        self.playing = true;
+        self.finish_seek(tl_start, true, None);
     }
 
     pub(super) fn accept_highlight(&mut self) {
