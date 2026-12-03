@@ -1,10 +1,10 @@
 # User guide
 
-Simple Video Editor 1.1 edits local recordings non-destructively. Keep the executable, bin and docs folders together. The portable app needs no .NET runtime.
+Simple Video Editor 1.2 edits local recordings non-destructively. Keep the executable, bin and docs folders together. The portable app needs no .NET runtime.
 
 The empty workspace keeps only the essentials visible. Import starts the workflow; search, playback and timeline controls appear when useful. File contains New project, Open project and Save as. Save stays in the toolbar, and the blue Export button stays at the top right. Export settings live in a collapsible section of the right sidebar. Software preview sits at the right of the preview bar. The … menu (More options) contains Clear generated cache. Opening a menu keeps the video visible.
 
-The graphite workspace uses high-contrast text and Windows UI fonts when available, with a built-in font fallback. Recording names wrap to two lines; hover for the full filename and details. A narrow library and compact Trim sidebar leave more room for the video. Blue timeline edges identify the selected section and its trim handles.
+The dark-charcoal studio workspace uses high-contrast text and Windows UI fonts when available, with a built-in font fallback. Recording names wrap to two lines; hover for the full filename and details. A narrow library and compact Trim sidebar leave more room for the video. Blue timeline edges identify the selected section and its trim handles.
 
 ## Recordings and linked sections
 
@@ -25,6 +25,45 @@ Right-click a video or audio item for Split, Trim before and Trim after at the p
 Move sections freely; nearby edges snap. Existing gaps separate joined groups. Trimming a left edge follows the pointer while the right edge/following sections stay anchored; releasing closes the temporary gap within a joined group. The preview retains the current source frame or clamps to the nearest retained frame. Escape restores the original gesture state. Delete closes only the connected group, preserving separate gaps.
 
 Out points exclude the next frame. A split needs at least one retained frame on each side. Timestamp fields accept seconds, MM:SS.mmm or HH:MM:SS.mmm with a decimal point. Unchanged fields preserve their original precision. Frame stepping uses decoded timestamps, including VFR media, rather than the output frame rate.
+
+## Suggested highlight
+
+Select a timeline video section of at least 15 seconds and click **Suggest highlight** in the timeline toolbar (or choose **Suggest highlight** from the section's right-click menu). Analysis runs locally in the background using the bundled FFmpeg tools without uploading any media or locking playback.
+
+When a clear moment is found, a warm amber range appears directly over the section on the timeline:
+
+- Drag the amber start or end handle to fine-tune boundaries frame by frame.
+- Click **Preview** to play only the suggested range.
+- Click **Accept** to apply the trim as one undoable edit (`Ctrl+Z` restores the full section). Standalone clips stay anchored at their start position without leaving a leading black gap; other timeline sections, gaps, and independent audio items stay intact.
+- Click **Dismiss** or press `Escape` to clear the overlay without modifying the project.
+
+If a recording is static, quiet, already tightly trimmed, or continuously active without a clear peak, the editor abstains cleanly instead of guessing a bad cut.
+
+## One-button Shadowplay and Stream Deck workflow
+
+You can trigger an Instant Replay capture and have Simple Video Editor prepare the new clip quietly in the background without stealing focus from a fullscreen or borderless game.
+
+Supported launch flags on `Simple Video Editor.exe`:
+
+| Flag | Behavior |
+| --- | --- |
+| `--background` | Starts minimized and inactive on the taskbar, deferring video playback, audio output, waveforms, and filmstrips until you switch to the window. |
+| `--watch-new-clip <folder>` | Waits quietly before opening a window until a newly saved `.mp4`, `.mkv`, `.mov`, or `.m4v` recording finishes flushing inside `<folder>` or its game subfolders. Exits silently if no clip arrives within the timeout. |
+| `--watch-timeout <seconds>` | Sets how long `--watch-new-clip` waits (default `15`, clamped to `1..120`). |
+| `--add-to-timeline` | Places imported startup recordings directly on the timeline starting at `0:00`. |
+| `--suggest-highlight` | Implies `--add-to-timeline` and stages a Suggested highlight overlay on the first timeline section once imported. |
+| `--apply-suggestion` | Implies `--suggest-highlight` and automatically applies the suggested trim when one is found. Pressing `Ctrl+Z` after switching to the editor immediately restores the full recording. |
+
+Example Elgato Stream Deck **Multi Action**:
+
+1. **Hotkey**: trigger your NVIDIA Shadowplay **Save Instant Replay** shortcut (for example `Alt+F10`).
+2. **System → Open** (or shortcut): launch `Simple Video Editor.exe` with arguments:
+   ```text
+   --background --watch-new-clip "C:\Users\<You>\Videos" --apply-suggestion
+   ```
+   Replace `--apply-suggestion` with `--suggest-highlight` if you prefer to review the amber overlay before accepting.
+
+Files written within the last few seconds before launch are included so launching right after the capture hotkey does not miss the new recording. If NVIDIA shows its overlay over the editor itself, see the [editor-only NVIDIA exclusion](nvidia-capture.md).
 
 ## Navigation and shortcuts
 
@@ -76,6 +115,6 @@ Opening schema-1 projects preserves library order, repeated recordings, gaps and
 
 Projects save stable identities, audio/framing/color choices and output settings. Atomic replacement protects the previous saved file if writing fails. Unsaved recovery sessions live under %LOCALAPPDATA%/SimpleVideoEditor/recovery, each with an independent exclusive lease. Recovery skips live windows and other active prompts. Closing/discarding affects only the current session; the legacy recovery file is recognized.
 
-Clear generated cache under … is optional disk-space maintenance; normal editing does not require it. It clears recognized generated thumbnails and waveform files. It preserves unrelated files, recovery and current source identities, and refuses linked cache folders. Native dependencies and decoded caches stay local; no recording is uploaded by the editor.
+Clear generated cache under … is optional disk-space maintenance; normal editing does not require it. It clears recognized generated thumbnails, waveforms, and highlight analysis cache files. It preserves unrelated files, recovery and current source identities, and refuses linked cache folders. Native dependencies and decoded caches stay local; no recording is uploaded by the editor.
 
 If NVIDIA shows its game-overlay banner over the editor or selects it for game capture, an optional [editor-only NVIDIA exclusion](nvidia-capture.md) is available. It leaves game recording settings unchanged and is configured separately from the portable app.

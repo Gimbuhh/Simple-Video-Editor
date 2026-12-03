@@ -2426,7 +2426,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simple-video-editor"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "editor-core",
  "eframe",
@@ -2557,6 +2557,17 @@ dependencies = [
  "quote",
  "rustversion",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "sve-highlight"
+version = "0.1.0"
+dependencies = [
+ "editor-core",
+ "media-engine",
+ "project-store",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
