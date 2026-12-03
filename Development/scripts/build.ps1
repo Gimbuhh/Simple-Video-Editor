@@ -58,7 +58,7 @@ foreach ($editorRustDependency in $editorRustMetadata.packages | Where-Object so
         $editorRustLicenseFolder=Join-Path $editorRustLicenses "rust/$($editorRustDependency.name)-$($editorRustDependency.version)"
         New-Item -ItemType Directory -Path $editorRustLicenseFolder -Force | Out-Null
         foreach($editorRustLicenseFile in $editorRustDependencyLicenses){
-            $editorRustRelative=[IO.Path]::GetRelativePath($editorRustDependencyRoot,$editorRustLicenseFile.FullName)
+            $editorRustRelative=$editorRustLicenseFile.FullName.Substring($editorRustDependencyRoot.Length).TrimStart('\','/')
             $editorRustLicenseTarget=Join-Path $editorRustLicenseFolder $editorRustRelative
             New-Item -ItemType Directory -Path (Split-Path -Parent $editorRustLicenseTarget) -Force | Out-Null
             Copy-Item -LiteralPath $editorRustLicenseFile.FullName -Destination $editorRustLicenseTarget

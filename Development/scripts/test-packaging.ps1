@@ -53,7 +53,8 @@ try {
     $editorWrongArchive = [IO.Compression.ZipFile]::Open($editorBadZip, [IO.Compression.ZipArchiveMode]::Create)
     try {
         # Use a real PE with different version metadata under the correct app filename.
-        $inputStream = $editorRealArchive.GetEntry('bin/ffprobe.exe').Open()
+        $ffprobeEntry = $editorRealArchive.Entries | Where-Object { $_.FullName.Replace('\','/') -eq 'bin/ffprobe.exe' } | Select-Object -First 1
+        $inputStream = $ffprobeEntry.Open()
         $outputStream = $editorWrongArchive.CreateEntry('Simple Video Editor.exe').Open()
         try { $inputStream.CopyTo($outputStream) } finally { $inputStream.Dispose(); $outputStream.Dispose() }
         foreach ($name in @('README.txt','bin/ffmpeg.exe','bin/ffprobe.exe','docs/guide.txt')) { $editorWrongArchive.CreateEntry($name).Open().Dispose() }

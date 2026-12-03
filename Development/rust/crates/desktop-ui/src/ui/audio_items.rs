@@ -173,11 +173,11 @@ impl EditorApp {
         let second_lane = self.has_linked_audio_lane();
         if second_lane {
             painter.text(
-                Pos2::new(canvas.left() + 8.0, canvas.top() + 147.0),
+                Pos2::new(canvas.left() + 10.0, canvas.top() + 147.0),
                 Align2::LEFT_CENTER,
                 "AUDIO 2",
-                FontId::proportional(12.0),
-                theme::SECONDARY,
+                FontId::proportional(11.0),
+                theme::MUTED,
             );
         }
         let mut hovered = false;
@@ -208,28 +208,32 @@ impl EditorApp {
                 .unwrap_or_default();
             let cp = painter.with_clip_rect(rect.intersect(visible));
             cp.rect_filled(rect, 4.0, theme::AUDIO);
-            if let Some(peaks) = self.waveforms.get(&clip.source) {
-                for pixel in (rect.left().max(visible.left()) as i32
-                    ..rect.right().min(visible.right()) as i32)
-                    .step_by(3)
-                {
-                    let time =
-                        clip.source_in + f64::from(pixel as f32 - rect.left()) / f64::from(zoom);
+            if let Some(peaks) = self.waveforms.get(&clip.source)
+                && !peaks.is_empty()
+            {
+                let gain = 10.0_f32.powf(settings.gain_db as f32 / 20.0);
+                let px_step = 2_i32;
+                let left_px = rect.left().max(visible.left()) as i32;
+                let right_px = rect.right().min(visible.right()) as i32;
+                let sec_per_col = f64::from(px_step) / f64::from(zoom);
+                for pixel in (left_px..right_px).step_by(px_step as usize) {
                     let h = if settings.muted {
                         0.0
                     } else {
-                        peaks.get((time * 100.0) as usize).copied().unwrap_or(0.0)
-                            * 10.0_f32.powf(settings.gain_db as f32 / 20.0)
-                            * 14.0
+                        let t0 = clip.source_in
+                            + f64::from(pixel as f32 - rect.left()) / f64::from(zoom);
+                        let peak = sample_waveform_peak(peaks, t0, t0 + sec_per_col);
+                        (peak * gain * 15.0).min(16.0)
+                    };
+                    if h >= 0.5 {
+                        cp.line_segment(
+                            [
+                                Pos2::new(pixel as f32, rect.center().y - h),
+                                Pos2::new(pixel as f32, rect.center().y + h),
+                            ],
+                            Stroke::new(1.5, theme::WAVE),
+                        );
                     }
-                    .min(16.0);
-                    cp.line_segment(
-                        [
-                            Pos2::new(pixel as f32, rect.center().y - h),
-                            Pos2::new(pixel as f32, rect.center().y + h),
-                        ],
-                        Stroke::new(1.0, theme::WAVE),
-                    );
                 }
             }
             if selected {

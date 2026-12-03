@@ -46,12 +46,14 @@ impl EditorApp {
                 test.recorded_phase = Some(test.phase);
             }
             if test.launch_files {
-                if test.started.elapsed() > Duration::from_secs(30) {
+                if test.started.elapsed() > Duration::from_secs(60) {
                     return Err(format!("Filename startup timed out: {}", self.message).into());
                 }
                 if self.tools.is_none()
                     || self.busy
                     || !self.startup_paths.is_empty()
+                    || self.startup_suggest_highlight
+                    || self.highlight.pending.is_some()
                     || test.phase == 7
                 {
                     return Ok(());
@@ -67,7 +69,7 @@ impl EditorApp {
                     }
                     test.checks.push("Normal project filename startup preserves recordings, trims, gaps and settings".into());
                 } else {
-                    let paths = crate::startup::paths(std::env::args_os().skip(1));
+                    let paths = &test.launch_paths;
                     if paths.len() != self.editor.metadata().sources.len()
                         || paths.iter().zip(&self.editor.metadata().sources).any(
                             |(path, source)| {
@@ -88,6 +90,79 @@ impl EditorApp {
                     test.checks.push(
                         "Normal media filename startup imports every recording in order".into(),
                     );
+                    if test.launch_add_to_timeline {
+                        let clip = self.editor.timeline().clips().first().cloned().ok_or(
+                            "Startup --add-to-timeline did not place the clip on the timeline",
+                        )?;
+                        if clip.timeline_start.abs() > 1e-6 {
+                            return Err(format!(
+                                "Startup clip was not anchored at 0:00 (timeline_start={})",
+                                clip.timeline_start
+                            )
+                            .into());
+                        }
+                        test.checks.push(
+                            "Startup --add-to-timeline places the clip anchored at 0:00".into(),
+                        );
+                        if test.launch_apply_suggestion {
+                            let source = self
+                                .editor
+                                .metadata()
+                                .sources
+                                .iter()
+                                .find(|s| s.id == clip.source)
+                                .cloned()
+                                .ok_or("Missing source for trimmed startup clip")?;
+                            if clip.source_in > 0.01 || clip.source_out < source.duration - 0.01 {
+                                if !self.editor.can_undo() {
+                                    return Err(
+                                        "Auto-applied highlight suggestion is not undoable".into(),
+                                    );
+                                }
+                                self.history(false);
+                                let restored = self
+                                    .editor
+                                    .timeline()
+                                    .clips()
+                                    .first()
+                                    .cloned()
+                                    .ok_or("Undo removed the startup clip")?;
+                                if restored.source_in > 0.01
+                                    || (restored.source_out - source.duration).abs() > 0.05
+                                {
+                                    return Err(
+                                        "Ctrl+Z after auto-applied highlight did not restore the full recording"
+                                            .into(),
+                                    );
+                                }
+                                self.history(true);
+                                test.checks.push(
+                                    "Auto-applied highlight trim is anchored at 0:00 and fully undoable with Ctrl+Z"
+                                        .into(),
+                                );
+                            }
+                        }
+                        let state = serde_json::json!({
+                            "clips": self.editor.timeline().clips().iter().map(|c| serde_json::json!({
+                                "timelineStart": c.timeline_start,
+                                "sourceIn": c.source_in,
+                                "sourceOut": c.source_out,
+                            })).collect::<Vec<_>>(),
+                            "activeHighlight": self.highlight.active.as_ref().map(|h| serde_json::json!({
+                                "start": h.start,
+                                "end": h.end,
+                            })),
+                            "canUndo": self.editor.can_undo(),
+                            "background": self.background_launch,
+                            "minimized": platform_windows::is_minimized(self.owner),
+                            "foreground": platform_windows::is_foreground(self.owner),
+                            "message": self.message,
+                        });
+                        std::fs::write(
+                            test.directory.join("launch-state.json"),
+                            serde_json::to_vec_pretty(&state)?,
+                        )?;
+                    }
                 }
                 test.report();
                 test.phase = 7;

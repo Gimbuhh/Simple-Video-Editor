@@ -151,6 +151,9 @@ pub struct Verification {
     pub audio_click_project: Option<project_store::SavedProject>,
     pub audio_gain: f64,
     pub launch_files: bool,
+    pub launch_paths: Vec<PathBuf>,
+    pub launch_add_to_timeline: bool,
+    pub launch_apply_suggestion: bool,
     pub dropped_files: Vec<egui::DroppedFile>,
     pub recorded_phase: Option<u8>,
     pub inspector_ready_at: Instant,
@@ -166,7 +169,7 @@ pub struct Verification {
     pub track_display: bool,
 }
 impl Verification {
-    pub fn arguments() -> Option<Self> {
+    pub fn arguments(launch: &crate::startup::LaunchOptions) -> Option<Self> {
         let args: Vec<_> = std::env::args_os().collect();
         let launch_directory = std::env::var_os("SVE_VERIFY_LAUNCH_DIRECTORY");
         let launch_files = launch_directory.is_some();
@@ -174,9 +177,7 @@ impl Verification {
             return None;
         }
         let source = if launch_files {
-            crate::startup::paths(args.iter().skip(1).cloned())
-                .into_iter()
-                .next()?
+            launch.paths.first()?.clone()
         } else {
             PathBuf::from(args.get(2)?)
         };
@@ -224,6 +225,9 @@ impl Verification {
             audio_click_project: None,
             audio_gain: 0.0,
             launch_files,
+            launch_paths: launch.paths.clone(),
+            launch_add_to_timeline: launch.add_to_timeline,
+            launch_apply_suggestion: launch.apply_suggestion,
             dropped_files: Vec::new(),
             recorded_phase: None,
             inspector_ready_at: Instant::now(),

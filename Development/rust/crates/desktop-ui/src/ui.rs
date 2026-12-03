@@ -2,6 +2,7 @@ mod audio_items;
 mod audio_verification;
 mod click_verification;
 mod clip_actions;
+mod highlight;
 mod interaction_verification;
 mod preview_benchmark;
 mod theme;
@@ -31,6 +32,14 @@ enum Event {
     Progress(f64, String),
     Exported(Result<(PathBuf, bool), String>),
     Missing(PathBuf, Vec<String>),
+    Highlight {
+        job_id: u64,
+        clip_id: ClipId,
+        source_id: SourceId,
+        clip_in: f64,
+        clip_out: f64,
+        result: Result<media_engine::HighlightReport, String>,
+    },
 }
 #[derive(Clone)]
 struct EventSender {
@@ -131,18 +140,28 @@ pub struct EditorApp {
     verification: Option<crate::verification::Verification>,
     relink: Option<RelinkState>,
     startup_paths: Vec<PathBuf>,
+    startup_add_to_timeline: bool,
+    startup_suggest_highlight: bool,
+    startup_apply_suggestion: bool,
+    background_launch: bool,
+    background_frames: u8,
+    started_at: Instant,
     timeline_drop: Option<(Rect, f32, f32)>,
     window_title: String,
+    highlight: highlight::HighlightState,
 }
 impl EditorApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> media_engine::Result<Self> {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        launch: crate::startup::LaunchOptions,
+    ) -> media_engine::Result<Self> {
         let owner = match cc.window_handle()?.as_raw() {
             raw_window_handle::RawWindowHandle::Win32(h) => h.hwnd.get(),
             _ => return Err("Windows is required".into()),
         };
         let video = platform_windows::VideoWindow::new(owner)?;
         theme::configure(&cc.egui_ctx);
-        let verification = crate::verification::Verification::arguments();
+        let verification = crate::verification::Verification::arguments(&launch);
         let data = if let Some(test) = &verification {
             test.directory.join("data")
         } else {
@@ -153,7 +172,7 @@ impl EditorApp {
             .join("SimpleVideoEditor")
         };
         let recovery = Arc::new(Recovery::new(&data)?);
-        let startup_paths = crate::startup::paths(std::env::args_os().skip(1));
+        let startup_paths = launch.paths;
         // Explicit files take priority, as in 1.0.x. Other interrupted sessions
         // remain available on the next launch without filenames.
         let startup_recovery = if startup_paths.is_empty() {
@@ -225,7 +244,8 @@ impl EditorApp {
             close_approved: false,
             settings: false,
             hdr_preview: true,
-            software_preview: std::env::args_os().any(|a| a == "--software-preview"),
+            software_preview: launch.software_preview
+                || std::env::args_os().any(|a| a == "--software-preview"),
             preview_texture: None,
             preview_frame: None,
             controls: BTreeMap::new(),
@@ -234,8 +254,15 @@ impl EditorApp {
             verification,
             relink: None,
             startup_paths,
+            startup_add_to_timeline: launch.add_to_timeline,
+            startup_suggest_highlight: launch.suggest_highlight,
+            startup_apply_suggestion: launch.apply_suggestion,
+            background_launch: launch.background,
+            background_frames: 0,
+            started_at: Instant::now(),
             timeline_drop: None,
             window_title: String::new(),
+            highlight: highlight::HighlightState::default(),
         })
     }
     fn dirty(&self) -> bool {
@@ -362,6 +389,7 @@ impl EditorApp {
             return;
         }
         self.cancel.store(true, Ordering::Release);
+        self.highlight.clear();
         self.clear_preview();
         self.cancel = uncancelled();
         self.editor =
@@ -1195,11 +1223,25 @@ impl EditorApp {
                     if self.library_selected.is_none() {
                         self.library_selected =
                             self.editor.metadata().sources.first().map(|s| s.id);
-                        self.library_preview = self.library_selected.is_some();
+                        self.library_preview = self.library_selected.is_some()
+                            && self.editor.timeline().clips().is_empty();
                         self.playhead = 0.0;
                         self.request_key.clear();
                     }
-                    self.start_waveforms();
+                    if self.startup_suggest_highlight {
+                        self.startup_suggest_highlight = false;
+                        let auto_apply = self.startup_apply_suggestion;
+                        self.startup_apply_suggestion = false;
+                        if let Some(clip) = self.editor.timeline().clips().first().cloned() {
+                            self.selected = Some(clip.id);
+                            self.selected_audio = None;
+                            self.library_preview = false;
+                            self.request_highlight(clip.id, self.background_launch, auto_apply);
+                        }
+                    }
+                    if !self.background_launch {
+                        self.start_waveforms();
+                    }
                     self.message = if errors.is_empty() {
                         String::new()
                     } else {
@@ -1234,6 +1276,7 @@ impl EditorApp {
                                 self.selected_audio = None;
                                 self.audio_drag = None;
                                 self.audio_preview = None;
+                                self.highlight.clear();
                                 self.library_preview = false;
                                 self.playhead = 0.0;
                                 self.request_key.clear();
@@ -1326,8 +1369,21 @@ impl EditorApp {
                         Err(e) => self.fail(e),
                     }
                 }
+                Event::Highlight {
+                    job_id,
+                    clip_id,
+                    source_id,
+                    clip_in,
+                    clip_out,
+                    result,
+                } => {
+                    self.handle_highlight_event(
+                        job_id, clip_id, source_id, clip_in, clip_out, result,
+                    );
+                }
             }
         }
+        self.sync_highlight_validity();
         self.jobs.retain(|job| !job.is_finished());
     }
     fn top(&mut self, ctx: &egui::Context) {
@@ -1342,13 +1398,8 @@ impl EditorApp {
             self.controls.remove(key);
         }
         egui::TopBottomPanel::top("header")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .inner_margin(egui::Margin::symmetric(14, 6)),
-            )
+            .frame(theme::top_bar_frame())
             .show(ctx, |ui| {
-                ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     let file = theme::menu_button(ui, "File", |ui| {
                         let new = ui.add_enabled(!self.busy, egui::Button::new("New project"));
@@ -1396,20 +1447,25 @@ impl EditorApp {
                     .response
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                     self.controls.insert("file-menu", file.rect);
-                    let title_width = (ui.available_width() - 270.0).clamp(0.0, 480.0);
+                    let title_width = (ui.available_width() - 220.0).max(0.0);
+                    let project_name = self
+                        .path
+                        .as_ref()
+                        .and_then(|p| p.file_stem())
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "Untitled".into());
                     ui.add_sized(
                         Vec2::new(title_width, 34.0),
                         egui::Label::new(
                             egui::RichText::new(format!(
-                                "{}{}",
-                                self.path
-                                    .as_ref()
-                                    .and_then(|p| p.file_stem())
-                                    .map(|p| p.to_string_lossy())
-                                    .unwrap_or("Untitled".into()),
+                                "{project_name}{}",
                                 if self.dirty() { " •" } else { "" }
                             ))
-                            .color(theme::SECONDARY),
+                            .color(if self.dirty() {
+                                theme::TEXT
+                            } else {
+                                theme::SECONDARY
+                            }),
                         )
                         .truncate(),
                     );
@@ -1421,6 +1477,7 @@ impl EditorApp {
                                         || !self.editor.metadata().audio_items.is_empty()),
                                 theme::button(egui::RichText::new("Export").color(Color32::WHITE))
                                     .fill(theme::PRIMARY)
+                                    .stroke(Stroke::new(1.0, theme::PRIMARY_HOVER))
                                     .frame(true)
                                     .min_size(Vec2::new(100.0, 34.0)),
                             )
@@ -1444,7 +1501,14 @@ impl EditorApp {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                let bottom = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(bottom.left() - 12.0, bottom.bottom() + 7.5),
+                        Pos2::new(bottom.right() + 12.0, bottom.bottom() + 7.5),
+                    ],
+                    Stroke::new(1.0, theme::BORDER),
+                );
             });
         let audio_warning = self
             .playback
@@ -1497,13 +1561,13 @@ impl EditorApp {
         self.controls.insert("more-options", menu.rect);
     }
     fn library(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("recordings-graphite").frame(theme::panel(theme::PANEL)).resizable(true).default_width(280.0).width_range(250.0..=360.0).show(ctx,|ui| {
+        egui::SidePanel::left("recordings-graphite").frame(theme::panel_bordered(theme::PANEL)).resizable(true).default_width(280.0).width_range(250.0..=360.0).show(ctx,|ui| {
             if self.busy && !self.exporting{ui.disable();}
             for key in ["recording-search", "add-selected", "add-all", "first-recording"] { self.controls.remove(key); }
             ui.horizontal(|ui| {
                 ui.heading("Recordings");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(!self.busy && self.tools.is_some(), theme::button("+ Import").frame(true).stroke(Stroke::new(1.0,theme::BORDER))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                    if ui.add_enabled(!self.busy && self.tools.is_some(), theme::button("+ Import").frame(true).stroke(Stroke::new(1.0,theme::BORDER_STRONG))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                         && let Ok(paths) = platform_windows::choose_files(self.owner,false,false) { self.import(paths); }
                 });
             });
@@ -1517,49 +1581,73 @@ impl EditorApp {
                 if response.has_focus() && ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)){self.search.clear();response.surrender_focus();}
                 if clear && ui.add(theme::button("×")).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Clear search").clicked(){self.search.clear();}
             });
-            let sources=self.editor.metadata().sources.clone();
-            let search=self.search.to_lowercase();
-            let visible:Vec<_>=sources.iter().filter(|s|s.name().to_lowercase().contains(&search)).collect();
+            let search = self.search.to_lowercase();
+            let source_count = self.editor.metadata().sources.len();
+            let visible_ids: Vec<SourceId> = self
+                .editor
+                .metadata()
+                .sources
+                .iter()
+                .filter(|s| s.name().to_lowercase().contains(&search))
+                .map(|s| s.id)
+                .collect();
+            let first_source_id = self.editor.metadata().sources.first().map(|s| s.id);
+            let mut add_ids: Option<Vec<SourceId>> = None;
+            let mut remove_id: Option<SourceId> = None;
             ui.horizontal(|ui|{
-                let response=ui.add_enabled(!self.busy && visible.iter().any(|s|Some(s.id)==self.library_selected),theme::button("Add to timeline")).on_hover_cursor(egui::CursorIcon::PointingHand);self.controls.insert("add-selected",response.rect);if response.clicked() && let Some(id)=self.library_selected{self.add(vec![id]);}
-                if sources.len()>1{let response=ui.add_enabled(!self.busy,theme::button("Add all")).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Adds the complete library, including hidden search results, as one undoable edit");self.controls.insert("add-all",response.rect);if response.clicked(){self.add(sources.iter().map(|s|s.id).collect());}}
+                let response=ui.add_enabled(!self.busy && visible_ids.iter().any(|id|Some(*id)==self.library_selected),theme::button("Add to timeline")).on_hover_cursor(egui::CursorIcon::PointingHand);self.controls.insert("add-selected",response.rect);if response.clicked() && let Some(id)=self.library_selected{add_ids=Some(vec![id]);}
+                if source_count>1{let response=ui.add_enabled(!self.busy,theme::button("Add all")).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Adds the complete library, including hidden search results, as one undoable edit");self.controls.insert("add-all",response.rect);if response.clicked(){add_ids=Some(self.editor.metadata().sources.iter().map(|s|s.id).collect());}}
             });
-            if !search.is_empty(){ui.label(format!("{} of {} recordings",visible.len(),sources.len()));}
-            ui.separator();
-            egui::ScrollArea::vertical().show_rows(ui,82.0,visible.len().max(1),|ui,rows| {
-                if visible.is_empty(){ui.label("No recordings match your search.");}
-                for source in visible.iter().skip(rows.start).take(rows.end-rows.start) {
+            if !search.is_empty(){ui.label(egui::RichText::new(format!("{} of {} recordings",visible_ids.len(),source_count)).small().color(theme::SECONDARY));}
+            theme::hairline(ui);
+            egui::ScrollArea::vertical().show_rows(ui,80.0,visible_ids.len().max(1),|ui,rows| {
+                if visible_ids.is_empty(){ui.label(egui::RichText::new("No recordings match your search.").color(theme::SECONDARY));}
+                for &source_id in visible_ids.iter().skip(rows.start).take(rows.end-rows.start) {
+                    let Some(source) = self.editor.metadata().sources.iter().find(|s|s.id==source_id) else { continue; };
+                    let name = source.name();
                     let details=format!("{} · {} × {} · {}",time(source.duration),source.width,source.height,if source.hdr(){"HDR"}else{"SDR"});
-                    let (rect,response)=ui.push_id(("recording",source.id.0),|ui|ui.allocate_exact_size(Vec2::new(ui.available_width(),82.0),Sense::click_and_drag())).inner;
-                    if sources.first().is_some_and(|first|first.id==source.id){self.controls.insert("first-recording",rect);}
-                    let selected=self.library_selected==Some(source.id);
-                    response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel,ui.is_enabled(),selected,format!("{}, {details}",source.name())));
-                    ui.painter().rect_filled(rect,5.0,if selected{theme::SELECTED}else if response.hovered(){theme::HOVER}else{Color32::TRANSPARENT});
-                    if selected {ui.painter().rect_stroke(rect.shrink(0.5),5.0,Stroke::new(1.0,theme::ACCENT),egui::StrokeKind::Inside);}
-                    let thumbnail=Rect::from_min_size(rect.min+Vec2::new(8.0,14.0),Vec2::new(96.0,54.0));
-                    if let Some(texture)=self.thumbnails.get(&source.id){ui.painter().image(texture.id(),thumbnail,Rect::from_min_max(Pos2::ZERO,Pos2::new(1.0,1.0)),Color32::WHITE);}
+                    let summary=if source.hdr(){format!("{} · HDR",time(source.duration))}else{time(source.duration)};
+                    let path_str = source.path.clone();
+                    let (rect,response)=ui.push_id(("recording",source_id.0),|ui|ui.allocate_exact_size(Vec2::new(ui.available_width(),78.0),Sense::click_and_drag())).inner;
+                    if first_source_id==Some(source_id){self.controls.insert("first-recording",rect);}
+                    let selected=self.library_selected==Some(source_id);
+                    response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel,ui.is_enabled(),selected,format!("{name}, {details}")));
+                    ui.painter().rect(
+                        rect,
+                        6.0,
+                        if selected{theme::SELECTED}else if response.hovered(){theme::HOVER}else{theme::SURFACE_SUBTLE},
+                        Stroke::new(1.0, if selected{theme::ACCENT.gamma_multiply(0.85)}else if response.hovered(){theme::BORDER_STRONG}else{theme::BORDER}),
+                        egui::StrokeKind::Inside,
+                    );
+                    let thumbnail=Rect::from_min_size(rect.min+Vec2::new(8.0,12.0),Vec2::new(96.0,54.0));
+                    ui.painter().rect_filled(thumbnail, 4.0, theme::CANVAS);
+                    if let Some(texture)=self.thumbnails.get(&source_id){ui.painter().image(texture.id(),thumbnail,Rect::from_min_max(Pos2::ZERO,Pos2::new(1.0,1.0)),Color32::WHITE);}
+                    ui.painter().rect_stroke(thumbnail, 4.0, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
                     let text=Rect::from_min_max(Pos2::new(thumbnail.right()+10.0,rect.top()+9.0),rect.max-Vec2::splat(8.0));
                     let painter=ui.painter().with_clip_rect(text);
-                    let mut title=egui::text::LayoutJob::simple(source.name(),FontId::proportional(14.0),theme::TEXT,text.width());
+                    let mut title=egui::text::LayoutJob::simple(name,FontId::proportional(13.5),theme::TEXT,text.width());
                     title.wrap.max_rows=2;
                     let title=ui.fonts(|fonts|fonts.layout_job(title));
                     painter.galley(text.min,title,theme::TEXT);
-                    let summary=if source.hdr(){format!("{} · HDR",time(source.duration))}else{time(source.duration)};
-                    painter.text(Pos2::new(text.left(),rect.bottom()-23.0),Align2::LEFT_TOP,summary,FontId::proportional(12.5),theme::SECONDARY);
-                    let response=response.on_hover_text(format!("{}\n{details}",source.path));
-                    response.dnd_set_drag_payload(source.id);
-                    if response.clicked() { self.library_selected=Some(source.id);self.library_preview=true;self.selected_audio=None;self.playing=false;self.seek(0.0); }
-                    if response.double_clicked() { self.add(vec![source.id]); }
+                    painter.text(Pos2::new(text.left(),rect.bottom()-22.0),Align2::LEFT_TOP,summary,FontId::monospace(11.5),theme::SECONDARY);
+                    let response=response.on_hover_text(format!("{path_str}\n{details}"));
+                    response.dnd_set_drag_payload(source_id);
+                    if response.clicked() { self.library_selected=Some(source_id);self.library_preview=true;self.selected_audio=None;self.playing=false;self.seek(0.0); }
+                    if response.double_clicked() { add_ids=Some(vec![source_id]); }
                     response.context_menu(|ui| {
-                        if ui.button("Add to timeline").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { self.add(vec![source.id]);ui.close(); }
+                        if ui.button("Add to timeline").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { add_ids=Some(vec![source_id]);ui.close(); }
                         if ui.button("Remove from project").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Removes this recording and its timeline sections; the original file stays unchanged").clicked(){
-                            self.editor.metadata_mut().view=self.current_view();
-                            match remove_source(&mut self.editor,source.id){Ok(())=>{self.playing=false;self.stepping=None;self.selected=None;self.library_selected=None;self.library_preview=false;self.playhead=0.0;self.sync_selection();self.update_dirty();self.request_key.clear();},Err(error)=>self.fail(error)}
+                            remove_id=Some(source_id);
                             ui.close();
                         }
                     });
                 }
             });
+            if let Some(ids) = add_ids { self.add(ids); }
+            if let Some(id) = remove_id {
+                self.editor.metadata_mut().view=self.current_view();
+                match remove_source(&mut self.editor,id){Ok(())=>{self.playing=false;self.stepping=None;self.selected=None;self.library_selected=None;self.library_preview=false;self.playhead=0.0;self.highlight.clear();self.sync_selection();self.update_dirty();self.request_key.clear();},Err(error)=>self.fail(error)}
+            }
         });
     }
     fn timeline_ui(&mut self, ctx: &egui::Context) {
@@ -1575,14 +1663,14 @@ impl EditorApp {
         }
         self.timeline_focus = None;
         egui::TopBottomPanel::bottom("timeline")
-            .frame(theme::panel(theme::PANEL))
+            .frame(theme::panel_bordered(theme::PANEL))
             .resizable(true)
-            .default_height(220.0)
+            .default_height(226.0)
             .height_range(
                 if !self.editor.metadata().audio_items.is_empty() && self.has_linked_audio_lane() {
-                    260.0
+                    264.0
                 } else {
-                    220.0
+                    224.0
                 }..=450.0,
             )
             .show(ctx, |ui| {
@@ -1635,6 +1723,7 @@ impl EditorApp {
                         self.apply(Command::Delete { clip });
                         self.selected = None;
                     }
+                    self.highlight_toolbar_controls(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let fit_button = ui
                             .add(theme::row_button("Fit"))
@@ -1648,12 +1737,18 @@ impl EditorApp {
                             self.editor.metadata().duration(self.timeline()),
                         )
                         .min(0.05);
-                        ui.add(
-                            egui::Slider::new(&mut self.zoom, minimum_zoom..=500.0)
-                                .logarithmic(true)
-                                .show_value(false)
-                                .text("Zoom"),
+                        let mut zoom_val = f64::from(self.zoom);
+                        theme::slim_slider(
+                            ui,
+                            &mut zoom_val,
+                            f64::from(minimum_zoom),
+                            500.0,
+                            true,
+                            96.0,
+                            "Zoom",
                         );
+                        self.zoom = zoom_val as f32;
+                        ui.label(egui::RichText::new("Zoom").small().color(theme::SECONDARY));
                     });
                 });
                 let fit = std::mem::take(&mut self.fit_timeline);
@@ -1689,7 +1784,13 @@ impl EditorApp {
                         let (rect, response) = ui
                             .allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
                         let painter = ui.painter_at(rect);
-                        painter.rect_filled(rect, 4.0, theme::CANVAS);
+                        painter.rect(
+                            rect,
+                            6.0,
+                            theme::CANVAS,
+                            Stroke::new(1.0, theme::BORDER),
+                            egui::StrokeKind::Inside,
+                        );
                         let origin = rect.left() + 65.0;
                         let second_step = timeline_tick_step(zoom);
                         let visible = painter.clip_rect();
@@ -1703,34 +1804,77 @@ impl EditorApp {
                             || egui::DragAndDrop::payload::<SourceId>(ctx).is_some()
                             || ui.input(|i| !i.raw.hovered_files.is_empty());
                         if show_tracks {
+                            // Shaded ruler header strip + left track-header rail.
+                            let ruler_bg = Rect::from_min_max(
+                                rect.min,
+                                Pos2::new(rect.right(), rect.top() + 24.0),
+                            );
+                            painter.rect_filled(ruler_bg, 0.0, theme::RAIL);
+                            painter.line_segment(
+                                [
+                                    Pos2::new(rect.left(), rect.top() + 24.0),
+                                    Pos2::new(rect.right(), rect.top() + 24.0),
+                                ],
+                                Stroke::new(1.0, theme::BORDER),
+                            );
+                            let rail_bg = Rect::from_min_max(
+                                Pos2::new(rect.left(), rect.top() + 24.0),
+                                Pos2::new(origin - 1.0, rect.bottom()),
+                            );
+                            painter.rect_filled(rail_bg, 0.0, theme::RAIL);
+                            painter.line_segment(
+                                [
+                                    Pos2::new(origin - 1.0, rect.top()),
+                                    Pos2::new(origin - 1.0, rect.bottom()),
+                                ],
+                                Stroke::new(1.0, theme::BORDER),
+                            );
                             for n in first..=last {
                                 let seconds = n as f32 * second_step;
                                 let x = origin + seconds * zoom;
                                 painter.line_segment(
-                                    [Pos2::new(x, rect.top() + 23.0), Pos2::new(x, rect.bottom())],
-                                    Stroke::new(1.0, Color32::from_gray(42)),
+                                    [
+                                        Pos2::new(x, rect.top() + 14.0),
+                                        Pos2::new(x, rect.top() + 24.0),
+                                    ],
+                                    Stroke::new(1.0, theme::BORDER_STRONG),
                                 );
+                                painter.line_segment(
+                                    [Pos2::new(x, rect.top() + 25.0), Pos2::new(x, rect.bottom())],
+                                    Stroke::new(1.0, Color32::from_gray(26)),
+                                );
+                                // Subtle half-step tick in the ruler when wide enough.
+                                let mid_x = x + (second_step * 0.5) * zoom;
+                                if second_step * zoom >= 64.0 && mid_x < rect.right() {
+                                    painter.line_segment(
+                                        [
+                                            Pos2::new(mid_x, rect.top() + 19.0),
+                                            Pos2::new(mid_x, rect.top() + 24.0),
+                                        ],
+                                        Stroke::new(1.0, theme::BORDER),
+                                    );
+                                }
                                 painter.text(
-                                    Pos2::new(x + 4.0, rect.top() + 10.0),
+                                    Pos2::new(x + 5.0, rect.top() + 11.0),
                                     Align2::LEFT_CENTER,
                                     time(f64::from(seconds)),
-                                    FontId::monospace(12.0),
+                                    FontId::monospace(11.0),
                                     theme::SECONDARY,
                                 );
                             }
                             painter.text(
-                                Pos2::new(rect.left() + 8.0, rect.top() + 52.0),
+                                Pos2::new(rect.left() + 10.0, rect.top() + 53.0),
                                 Align2::LEFT_CENTER,
                                 "VIDEO",
-                                FontId::proportional(12.0),
-                                theme::SECONDARY,
+                                FontId::proportional(11.0),
+                                theme::MUTED,
                             );
                             painter.text(
-                                Pos2::new(rect.left() + 8.0, rect.top() + 110.0),
+                                Pos2::new(rect.left() + 10.0, rect.top() + 101.0),
                                 Align2::LEFT_CENTER,
                                 "AUDIO",
-                                FontId::proportional(12.0),
-                                theme::SECONDARY,
+                                FontId::proportional(11.0),
+                                theme::MUTED,
                             );
                         }
                         if let Some(id) = response.dnd_release_payload::<SourceId>()
@@ -1834,26 +1978,38 @@ impl EditorApp {
                                 && let Some(peaks) = self.waveforms.get(&clip.source)
                                 && !peaks.is_empty()
                             {
-                                let left = audio.left().max(visible.left());
-                                let right = audio.right().min(visible.right());
-                                for pixel in (left as i32..right as i32).step_by(3) {
-                                    let t = clip.source_in
+                                let left = audio.left().max(visible.left()) as i32;
+                                let right = audio.right().min(visible.right()) as i32;
+                                let px_step = 2_i32;
+                                let sec_per_col = f64::from(px_step) / f64::from(zoom);
+                                for pixel in (left..right).step_by(px_step as usize) {
+                                    let t0 = clip.source_in
                                         + f64::from(pixel as f32 - audio.left()) / f64::from(zoom);
-                                    let peak = peaks
-                                        .get((t * 100.0) as usize)
-                                        .copied()
-                                        .unwrap_or(0.0)
-                                        .min(1.0);
-                                    let h = peak * 16.0;
-                                    painter.line_segment(
-                                        [
-                                            Pos2::new(pixel as f32, audio.center().y - h),
-                                            Pos2::new(pixel as f32, audio.center().y + h),
-                                        ],
-                                        Stroke::new(1.0, theme::WAVE),
-                                    );
+                                    let peak = sample_waveform_peak(peaks, t0, t0 + sec_per_col);
+                                    let h = (peak * 16.0).min(16.5);
+                                    if h >= 0.5 {
+                                        painter.line_segment(
+                                            [
+                                                Pos2::new(pixel as f32, audio.center().y - h),
+                                                Pos2::new(pixel as f32, audio.center().y + h),
+                                            ],
+                                            Stroke::new(1.5, theme::WAVE),
+                                        );
+                                    }
                                 }
                             }
+                            let highlight_handled = self.paint_highlight_overlay(
+                                ui,
+                                &painter,
+                                &clip,
+                                source.as_ref(),
+                                video,
+                                audio,
+                                separated,
+                                visible,
+                                zoom,
+                            );
+                            over_clip |= highlight_handled;
                             let interaction = ui.interact(
                                 linked,
                                 ui.id().with(("clip", clip.id.0)),
@@ -2057,6 +2213,22 @@ impl EditorApp {
                                 self.selected_audio = None;
                                 self.selected = Some(clip.id);
                                 self.clip_edit_menu(ui);
+                                let can_suggest =
+                                    !self.busy && self.tools.is_some() && clip.duration() >= 15.0;
+                                if ui
+                                    .add_enabled(
+                                        can_suggest,
+                                        egui::Button::new("Suggest highlight"),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_disabled_hover_text(
+                                        "Requires a section of at least 15 seconds",
+                                    )
+                                    .clicked()
+                                {
+                                    self.request_highlight(clip.id, false, false);
+                                    ui.close();
+                                }
                                 ui.separator();
                                 if !separated
                                     && source.as_ref().is_some_and(|s| !s.audio.is_empty())
@@ -2130,7 +2302,7 @@ impl EditorApp {
                             {
                                 self.keyboard_menu = None;
                             }
-                            if self.drag.is_none() {
+                            if self.drag.is_none() && !highlight_handled {
                                 clip_hover_cursor(ui, &interaction);
                             }
                         }
@@ -2176,9 +2348,21 @@ impl EditorApp {
                         );
                         if show_tracks {
                             let x = origin + self.playhead as f32 * zoom;
+                            let cap_y = rect.top() + 2.0;
+                            painter.add(egui::Shape::convex_polygon(
+                                vec![
+                                    Pos2::new(x - 5.5, cap_y),
+                                    Pos2::new(x + 5.5, cap_y),
+                                    Pos2::new(x + 5.5, cap_y + 8.0),
+                                    Pos2::new(x, cap_y + 14.0),
+                                    Pos2::new(x - 5.5, cap_y + 8.0),
+                                ],
+                                theme::PLAYHEAD,
+                                Stroke::new(1.0, theme::CANVAS),
+                            ));
                             painter.line_segment(
-                                [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
-                                Stroke::new(2.0, theme::ACCENT),
+                                [Pos2::new(x, rect.top() + 14.0), Pos2::new(x, rect.bottom())],
+                                Stroke::new(1.75, theme::PLAYHEAD),
                             );
                         }
                     });
@@ -2196,21 +2380,24 @@ impl EditorApp {
             self.controls.remove(control);
         }
         egui::SidePanel::right("inspector-graphite")
-            .frame(theme::panel(theme::PANEL))
+            .frame(theme::panel_bordered(theme::PANEL))
             .resizable(true)
-            .default_width(250.0)
+            .default_width(256.0)
             .width_range(240.0..=350.0)
             .show(ctx, |ui| {
                 if self.busy && !self.exporting{ui.disable();}
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    let mut metadata = self.editor.metadata().clone();
-                    let before = metadata.clone();
+                    let mut pending_adjustment: Option<(ClipId, bool, ClipSettings)> = None;
+                    let mut pending_interpretation: Option<(SourceId, SourceInterpretation)> = None;
+                    let mut output = self.editor.metadata().output.clone();
+                    let original_output = output.clone();
                     let recording=if self.library_preview{self.library_selected}else{self.selected_clip().map(|c|c.source)};
                     if !self.library_preview && let Some(clip) = self.selected_clip() {
+                        let source_opt = self.editor.metadata().sources.iter().find(|s| s.id == clip.source).cloned();
                         ui.horizontal(|ui| {
                             ui.heading("Trim").on_hover_text(format!("Timeline position: {}", time(clip.timeline_start)));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if let Some(source) = metadata.sources.iter().find(|s| s.id == clip.source) {
+                                if let Some(source) = &source_opt {
                                     let reset = ui.add_enabled(clip.source_in != 0.0 || clip.source_out != source.duration, theme::button("Reset"))
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .on_hover_text("Restore the full recording");
@@ -2222,12 +2409,12 @@ impl EditorApp {
                         let mut start = clip.source_in;
                         let mut end = clip.source_out;
                         egui::Grid::new("trim-fields").show(ui, |ui| {
-                            let label = ui.label("In");
+                            let label = ui.label(egui::RichText::new("In").color(theme::SECONDARY));
                             let response = trim_input(ui, &mut start, ("trim-in", clip.id.0), label.id);
                             self.controls.insert("trim-in", response.rect);
                             if response.changed() { self.trim(Some(start), None); }
                             ui.end_row();
-                            let label = ui.label("Out");
+                            let label = ui.label(egui::RichText::new("Out").color(theme::SECONDARY));
                             let response = trim_input(ui, &mut end, ("trim-out", clip.id.0), label.id);
                             self.controls.insert("trim-out", response.rect);
                             if response.changed() { self.trim(None, Some(end)); }
@@ -2241,16 +2428,16 @@ impl EditorApp {
                                 self.quick_trim(false);
                             }
                         });
-                        let mut adjustment = if let Some(id)=self.selected_audio {metadata.audio_items.iter().find(|a|a.clip.id==id).map(|a|a.settings.clone()).unwrap_or_default()} else {metadata.adjustments.get(&clip.id).cloned().unwrap_or_default()};
+                        let mut adjustment = if let Some(id)=self.selected_audio {self.editor.metadata().audio_items.iter().find(|a|a.clip.id==id).map(|a|a.settings.clone()).unwrap_or_default()} else {self.editor.metadata().adjustments.get(&clip.id).cloned().unwrap_or_default()};
                         let previous_adjustment=adjustment.clone();
-                        ui.separator();
+                        theme::hairline(ui);
                         let independent_audio=self.selected_audio.is_some();
                         if !adjustment.audio_separated {
                         let audio = egui::CollapsingHeader::new("Audio")
                             .id_salt(("section-audio",independent_audio))
                             .default_open(independent_audio)
                             .show_unindented(ui, |ui| {
-                        if let Some(source) = metadata.sources.iter().find(|s| s.id == clip.source)
+                        if let Some(source) = &source_opt
                         {
                             egui::ComboBox::from_label("Track")
                                 .selected_text(
@@ -2271,10 +2458,26 @@ impl EditorApp {
                         }
                         let mute = ui.checkbox(&mut adjustment.muted, "Mute").on_hover_cursor(egui::CursorIcon::PointingHand);
                         self.controls.insert("audio-mute", mute.rect);
-                        let volume = ui.scope(|ui| {
-                            ui.spacing_mut().slider_width = (ui.available_width() - 140.0).clamp(50.0, 100.0);
-                            ui.add(egui::Slider::new(&mut adjustment.gain_db, -60.0..=24.0)
-                                .text("Volume").suffix(" dB"))
+                        let volume = ui.horizontal(|ui| {
+                            let slider_w = (ui.available_width() - 140.0).clamp(76.0, 88.0);
+                            let r = theme::slim_slider(
+                                ui,
+                                &mut adjustment.gain_db,
+                                -60.0,
+                                24.0,
+                                false,
+                                slider_w,
+                                "Volume",
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut adjustment.gain_db)
+                                    .range(-60.0..=24.0)
+                                    .speed(0.2)
+                                    .fixed_decimals(1)
+                                    .suffix(" dB"),
+                            );
+                            ui.label(egui::RichText::new("Vol").small().color(theme::SECONDARY));
+                            r
                         }).inner;
                         self.controls.insert("audio-volume", volume.rect);
                         ui.horizontal(|ui| {
@@ -2299,7 +2502,7 @@ impl EditorApp {
                         self.controls.insert("inspector-audio", audio.header_response.rect);
                         audio.header_response.on_hover_cursor(egui::CursorIcon::PointingHand);
                         if !independent_audio {
-                            let separate=ui.add_enabled(metadata.sources.iter().find(|s|s.id==clip.source).is_some_and(|s|!s.audio.is_empty()),theme::button("Separate audio")).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let separate=ui.add_enabled(source_opt.as_ref().is_some_and(|s|!s.audio.is_empty()),theme::button("Separate audio")).on_hover_cursor(egui::CursorIcon::PointingHand);
                             self.controls.insert("inspector-separate-audio",separate.rect);
                             if separate.clicked() {self.separate_selected_audio();return;}
                         }
@@ -2309,6 +2512,7 @@ impl EditorApp {
                             if self.link_audio_button(ui, video, false) {return;}
                         }
                         if !independent_audio {
+                        theme::hairline(ui);
                         let framing = egui::CollapsingHeader::new("Framing")
                             .id_salt("section-framing")
                             .default_open(false)
@@ -2346,17 +2550,21 @@ impl EditorApp {
                         self.controls.insert("inspector-framing", framing.header_response.rect);
                         framing.header_response.on_hover_cursor(egui::CursorIcon::PointingHand);
                         }
-                        if adjustment!=previous_adjustment {if independent_audio {if let Some(item)=metadata.audio_items.iter_mut().find(|a|a.clip.id==clip.id){item.settings=adjustment;}} else {metadata.adjustments.insert(clip.id,adjustment);}}
+                        if adjustment!=previous_adjustment {pending_adjustment = Some((clip.id, independent_audio, adjustment));}
                     }
-                    if self.selected_audio.is_none() && let Some(source)=recording.and_then(|id|metadata.sources.iter().find(|s|s.id==id)){
+                    if self.selected_audio.is_none() && let Some(source)=recording.and_then(|id|self.editor.metadata().sources.iter().find(|s|s.id==id).cloned()){
+                        theme::hairline(ui);
                         let color = egui::CollapsingHeader::new("Recording color")
                             .id_salt("recording-color")
                             .default_open(false)
                             .show_unindented(ui, |ui| {
-                        let mut interpretation=metadata.interpretations.get(&source.id).copied().unwrap_or_default();
+                        let original_interp = self.editor.metadata().interpretations.get(&source.id).copied().unwrap_or_default();
+                        let mut interpretation = original_interp;
                         let interpretation_response = egui::ComboBox::from_id_salt("source-interpretation").selected_text(match interpretation {SourceInterpretation::Auto=>"From recording",SourceInterpretation::Sdr709=>"SDR Rec.709",SourceInterpretation::Srgb=>"SDR sRGB",SourceInterpretation::Pq2020=>"HDR PQ / Rec.2020",SourceInterpretation::Hlg2020=>"HDR HLG / Rec.2020"}).show_ui(ui,|ui|{for (value,label) in [(SourceInterpretation::Auto,"From recording"),(SourceInterpretation::Sdr709,"SDR Rec.709"),(SourceInterpretation::Srgb,"SDR sRGB"),(SourceInterpretation::Pq2020,"HDR PQ / Rec.2020"),(SourceInterpretation::Hlg2020,"HDR HLG / Rec.2020")]{ui.selectable_value(&mut interpretation,value,label).on_hover_cursor(egui::CursorIcon::PointingHand);}}).response.on_hover_cursor(egui::CursorIcon::PointingHand);
                         self.controls.insert("recording-interpretation", interpretation_response.rect);
-                        if interpretation!=SourceInterpretation::Auto || metadata.interpretations.contains_key(&source.id){metadata.interpretations.insert(source.id,interpretation);}
+                        if interpretation != original_interp {
+                            pending_interpretation = Some((source.id, interpretation));
+                        }
                         });
                         self.controls.insert("inspector-color", color.header_response.rect);
                         color.header_response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2365,11 +2573,12 @@ impl EditorApp {
                         if source.hdr() && source.primaries!="bt2020"{ui.label("Conflicting HDR metadata").on_hover_text("HDR transfer and color primaries disagree. Confirm the intended interpretation.");}
 
                     }
+                    theme::hairline(ui);
                     let export = egui::CollapsingHeader::new("Export settings")
                         .id_salt("export-settings-sidebar")
                         .open(Some(self.settings))
                         .show_unindented(ui, |ui| {
-                        if metadata.output.profile==ColorProfile::Hdr10{
+                        if output.profile==ColorProfile::Hdr10{
                             let display=self.playback.as_ref().and_then(|p|p.status().display);
                             let state=match display {Some(display) if display.hdr_active=>"Windows HDR is active on the preview display",Some(display) if display.state_known=>"Windows HDR is inactive on the preview display",_=>"Display HDR state unavailable"};
                             ui.checkbox(&mut self.hdr_preview,"HDR preview").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{state}. Uses tone-mapped SDR when Windows HDR is inactive or the preview uses software rendering."));
@@ -2377,19 +2586,19 @@ impl EditorApp {
                         ui.horizontal(|ui| {
                             ui.label("Size");
                             ui.add(
-                                egui::DragValue::new(&mut metadata.output.width)
+                                egui::DragValue::new(&mut output.width)
                                     .range(2..=16384)
                                     .speed(2),
                             );
                             ui.label("×");
                             ui.add(
-                                egui::DragValue::new(&mut metadata.output.height)
+                                egui::DragValue::new(&mut output.height)
                                     .range(2..=16384)
                                     .speed(2),
                             );
                         });
                         egui::ComboBox::from_label("Frame rate")
-                            .selected_text(metadata.output.rate.rational())
+                            .selected_text(output.rate.rational())
                             .show_ui(ui, |ui| {
                                 for rate in [
                                     "24/1",
@@ -2402,55 +2611,81 @@ impl EditorApp {
                                     "120/1",
                                 ] {
                                     let value = editor_core::FrameRate::parse(rate).unwrap();
-                                    ui.selectable_value(&mut metadata.output.rate, value, rate).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    ui.selectable_value(&mut output.rate, value, rate).on_hover_cursor(egui::CursorIcon::PointingHand);
                                 }
                             }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
                         egui::ComboBox::from_label("Color")
-                            .selected_text(match metadata.output.profile {ColorProfile::Sdr=>"SDR",ColorProfile::Hdr10=>"HDR10"})
+                            .selected_text(match output.profile {ColorProfile::Sdr=>"SDR",ColorProfile::Hdr10=>"HDR10"})
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
-                                    &mut metadata.output.profile,
+                                    &mut output.profile,
                                     ColorProfile::Sdr,
                                     "SDR · Rec.709",
                                 ).on_hover_cursor(egui::CursorIcon::PointingHand);
                                 ui.selectable_value(
-                                    &mut metadata.output.profile,
+                                    &mut output.profile,
                                     ColorProfile::Hdr10,
                                     "HDR10 · PQ / Rec.2020",
                                 ).on_hover_cursor(egui::CursorIcon::PointingHand);
                             }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
                         egui::ComboBox::from_label("Codec")
-                            .selected_text(match metadata.output.codec {Codec::Av1=>"AV1",Codec::Hevc=>"HEVC",Codec::H264=>"H.264"})
+                            .selected_text(match output.codec {Codec::Av1=>"AV1",Codec::Hevc=>"HEVC",Codec::H264=>"H.264"})
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut metadata.output.codec, Codec::Av1, "AV1").on_hover_cursor(egui::CursorIcon::PointingHand);
+                                ui.selectable_value(&mut output.codec, Codec::Av1, "AV1").on_hover_cursor(egui::CursorIcon::PointingHand);
                                 ui.selectable_value(
-                                    &mut metadata.output.codec,
+                                    &mut output.codec,
                                     Codec::Hevc,
                                     "HEVC",
                                 ).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if metadata.output.profile == ColorProfile::Sdr {
+                                if output.profile == ColorProfile::Sdr {
                                     ui.selectable_value(
-                                        &mut metadata.output.codec,
+                                        &mut output.codec,
                                         Codec::H264,
                                         "H.264",
                                     ).on_hover_cursor(egui::CursorIcon::PointingHand);
                                 }
                             }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if metadata.output.profile == ColorProfile::Hdr10
-                            && metadata.output.codec == Codec::H264
+                        if output.profile == ColorProfile::Hdr10
+                            && output.codec == Codec::H264
                         {
-                            metadata.output.codec = Codec::Hevc;
+                            output.codec = Codec::Hevc;
                         }
-                        ui.checkbox(&mut metadata.output.gpu, "NVIDIA GPU encoding").on_hover_cursor(egui::CursorIcon::PointingHand);
-                        ui.add(
-                            egui::Slider::new(&mut metadata.output.quality, 0..=51).text("Quality"),
-                        ).on_hover_text("Lower values preserve more detail and create larger files.");
+                        ui.checkbox(&mut output.gpu, "NVIDIA GPU encoding").on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.horizontal(|ui| {
+                            let mut q = f64::from(output.quality);
+                            let slider_w = (ui.available_width() - 104.0).clamp(72.0, 120.0);
+                            if theme::slim_slider(ui, &mut q, 0.0, 51.0, false, slider_w, "Quality")
+                                .on_hover_text("Lower values preserve more detail and create larger files.")
+                                .changed()
+                            {
+                                output.quality = q.round().clamp(0.0, 51.0) as u32;
+                            }
+                            ui.add(egui::DragValue::new(&mut output.quality).range(0..=51));
+                            ui.label(egui::RichText::new("Quality").small().color(theme::SECONDARY));
+                        });
                         });
                     self.controls.insert("export-settings", export.header_response.rect);
                     if export.header_response.clicked() { self.settings = !self.settings; }
                     export.header_response.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-                    if metadata != before {
+                    if pending_adjustment.is_some()
+                        || pending_interpretation.is_some()
+                        || output != original_output
+                    {
+                        let mut metadata = self.editor.metadata().clone();
+                        if let Some((clip_id, independent_audio, adjustment)) = pending_adjustment {
+                            if independent_audio {
+                                if let Some(item) = metadata.audio_items.iter_mut().find(|a| a.clip.id == clip_id) {
+                                    item.settings = adjustment;
+                                }
+                            } else {
+                                metadata.adjustments.insert(clip_id, adjustment);
+                            }
+                        }
+                        if let Some((source_id, interpretation)) = pending_interpretation {
+                            metadata.interpretations.insert(source_id, interpretation);
+                        }
+                        metadata.output = output;
                         self.metadata(metadata);
                     }
                 });
@@ -2516,10 +2751,14 @@ impl EditorApp {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let software = ui
-                            .add_enabled(
-                                !self.busy,
-                                egui::Checkbox::new(&mut self.software_preview, "Software preview"),
-                            )
+                            .add_enabled_ui(!self.busy, |ui| {
+                                theme::toggle_pill(
+                                    ui,
+                                    &mut self.software_preview,
+                                    "Software preview",
+                                )
+                            })
+                            .inner
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(
                                 "Use CPU-rendered SDR video if native preview has problems.",
@@ -2581,7 +2820,28 @@ impl EditorApp {
                                     .hdr()
                             });
                         if hdr_source || mode == "HDR" {
-                            ui.small(mode).on_hover_text(detail);
+                            egui::Frame::new()
+                                .fill(theme::SURFACE_SUBTLE)
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if mode == "HDR" {
+                                        theme::SUGGEST
+                                    } else {
+                                        theme::BORDER
+                                    },
+                                ))
+                                .corner_radius(10)
+                                .inner_margin(egui::Margin::symmetric(8, 2))
+                                .show(ui, |ui| {
+                                    ui.label(egui::RichText::new(mode).small().color(
+                                        if mode == "HDR" {
+                                            theme::SUGGEST
+                                        } else {
+                                            theme::SECONDARY
+                                        },
+                                    ))
+                                    .on_hover_text(detail);
+                                });
                         }
                     });
                 });
@@ -2775,14 +3035,12 @@ impl EditorApp {
         }
     }
     fn preview_volume(ui: &mut egui::Ui, volume: &mut f64) {
-        let width = ui.spacing().slider_width;
-        ui.spacing_mut().slider_width = 80.0;
-        ui.add(
-            egui::Slider::new(volume, 0.0..=100.0)
-                .text("Volume")
-                .show_value(false),
+        theme::slim_slider(ui, volume, 0.0, 100.0, false, 84.0, "Volume");
+        ui.label(
+            egui::RichText::new("Volume")
+                .small()
+                .color(theme::SECONDARY),
         );
-        ui.spacing_mut().slider_width = width;
     }
     fn playback(&mut self, ctx: &egui::Context) {
         if let Some(warning) = self
@@ -2921,9 +3179,17 @@ impl EditorApp {
                         + (status.position - clip.source_in).clamp(0.0, clip.duration())
                 };
             }
+            if let Some(preview_end) = self.highlight.preview_end
+                && self.playhead >= preview_end
+            {
+                self.playhead = preview_end;
+                self.playing = false;
+                self.highlight.preview_end = None;
+            }
             if self.playhead >= self.preview_duration() {
                 self.playhead = self.preview_duration();
                 self.playing = false;
+                self.highlight.preview_end = None;
             }
         }
         let mapped = if self.library_preview {
@@ -3131,6 +3397,7 @@ impl EditorApp {
                 self.audio_drag = None;
                 self.audio_preview = None;
                 self.playing = false;
+                self.highlight.clear();
                 self.request_key.clear();
             }
             if input.key_pressed(egui::Key::Space) {
@@ -3230,6 +3497,38 @@ impl eframe::App for EditorApp {
         if !ctx.input(|i| i.pointer.primary_down()) {
             self.ignore_scrub_until_release = false;
         }
+        if self.background_launch {
+            match self.background_frames {
+                0 => {
+                    platform_windows::send_to_bottom_inactive(self.owner);
+                    self.background_frames = 1;
+                    ctx.request_repaint();
+                }
+                1 => {
+                    platform_windows::show_minimized_inactive(self.owner);
+                    self.background_frames = 2;
+                    self.started_at = Instant::now();
+                }
+                _ => {
+                    if platform_windows::is_restored_visible(self.owner)
+                        && self.started_at.elapsed() >= Duration::from_millis(500)
+                    {
+                        self.background_launch = false;
+                        self.fit_timeline = true;
+                        self.request_key.clear();
+                        self.start_waveforms();
+                    }
+                }
+            }
+            if self.background_launch
+                && (self.tools.is_none()
+                    || self.busy
+                    || self.highlight.pending.is_some()
+                    || !self.startup_paths.is_empty())
+            {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
         self.events(ctx);
         if self.tools.is_some()
             && !self.busy
@@ -3237,8 +3536,13 @@ impl eframe::App for EditorApp {
             && !self.startup_paths.is_empty()
         {
             let paths = std::mem::take(&mut self.startup_paths);
+            let add_to_timeline = std::mem::take(&mut self.startup_add_to_timeline);
             if paths.len() == 1 && crate::startup::is_project(&paths[0]) {
+                self.startup_suggest_highlight = false;
+                self.startup_apply_suggestion = false;
                 self.open(paths[0].clone());
+            } else if add_to_timeline {
+                self.import_at(paths, Some(0.0));
             } else {
                 self.import(paths);
             }
@@ -3246,7 +3550,8 @@ impl eframe::App for EditorApp {
         self.shortcuts(ctx);
         self.top(ctx);
         self.controls.remove("drag-thumbnail");
-        if self.timeline_thumbnails.is_none()
+        if !self.background_launch
+            && self.timeline_thumbnails.is_none()
             && !self.editor.metadata().sources.is_empty()
             && let Some(tools) = self.tools.clone()
         {
@@ -3265,7 +3570,9 @@ impl eframe::App for EditorApp {
         self.inspector(ctx);
         self.preview(ctx);
         self.drag_thumbnail(ctx);
-        self.playback(ctx);
+        if !self.background_launch {
+            self.playback(ctx);
+        }
         if let Some((path, missing, mut replacements)) = self.relink.take() {
             let mut keep = true;
             let mut load = false;
@@ -3427,6 +3734,7 @@ impl eframe::App for EditorApp {
 impl Drop for EditorApp {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        self.highlight.cancel_pending();
         drop(self.playback.take());
         drop(self.audio_playback.take());
         for job in self.jobs.drain(..) {
@@ -3502,14 +3810,37 @@ fn clip_hover_cursor(ui: &egui::Ui, response: &egui::Response) {
 }
 
 fn preview_scrubber(ui: &mut egui::Ui, position: &mut f64, duration: f64) -> egui::Response {
-    let response = ui.add(
-        egui::Slider::new(position, 0.0..=duration.max(0.001))
-            .show_value(false)
-            .trailing_fill(true),
-    );
-    response
-        .widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), *position, "Preview position"));
-    response
+    let width = ui.available_width().max(64.0);
+    theme::slim_slider(
+        ui,
+        position,
+        0.0,
+        duration.max(0.001),
+        false,
+        width,
+        "Preview position",
+    )
+}
+pub(super) fn sample_waveform_peak(peaks: &[f32], start: f64, end: f64) -> f32 {
+    if peaks.is_empty() {
+        return 0.0;
+    }
+    let lo = ((start * 100.0).floor().max(0.0) as usize).min(peaks.len() - 1);
+    let hi = ((end * 100.0).ceil().max(0.0) as usize).clamp(lo + 1, peaks.len());
+    // Cap inner scan to at most 24 evenly spaced buckets so zoomed-out hour-long
+    // clips remain O(width) per frame while still catching local peaks.
+    let len = hi - lo;
+    let step = (len / 24).max(1);
+    let mut best = 0.0_f32;
+    let mut idx = lo;
+    while idx < hi {
+        let v = peaks[idx];
+        if v > best {
+            best = v;
+        }
+        idx += step;
+    }
+    best.min(1.0)
 }
 fn trim_input(
     ui: &mut egui::Ui,

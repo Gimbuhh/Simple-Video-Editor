@@ -237,6 +237,45 @@ pub fn cursor_position(owner: isize) -> io::Result<(i32, i32)> {
     }
     Ok((point.x, point.y))
 }
+/// Place a hidden top-level window at the bottom of the Z-order without
+/// activating it, so an initial non-activating show stays behind active apps.
+pub fn send_to_bottom_inactive(owner: isize) {
+    // SAFETY: `owner` is the live top-level HWND created by the UI host.
+    unsafe {
+        SetWindowPos(
+            owner,
+            HWND_BOTTOM,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+/// Show a top-level window minimized on the taskbar without activating it or
+/// stealing focus from fullscreen or borderless applications.
+pub fn show_minimized_inactive(owner: isize) {
+    // SAFETY: `owner` is the live top-level HWND created by the UI host.
+    unsafe {
+        ShowWindow(owner, SW_SHOWMINNOACTIVE);
+    }
+}
+/// Return whether the top-level window is currently visible and restored (not minimized).
+pub fn is_restored_visible(owner: isize) -> bool {
+    // SAFETY: `owner` is the live top-level HWND created by the UI host.
+    unsafe { IsWindowVisible(owner) != 0 && IsIconic(owner) == 0 }
+}
+/// Return whether the top-level window is currently minimized on the taskbar.
+pub fn is_minimized(owner: isize) -> bool {
+    // SAFETY: `owner` is the live top-level HWND created by the UI host.
+    unsafe { IsIconic(owner) != 0 }
+}
+/// Return whether the top-level window currently holds OS foreground focus.
+pub fn is_foreground(owner: isize) -> bool {
+    // SAFETY: `GetForegroundWindow` reads the active desktop HWND safely.
+    unsafe { GetForegroundWindow() == owner }
+}
 impl Drop for VideoWindow {
     fn drop(&mut self) {
         unsafe {

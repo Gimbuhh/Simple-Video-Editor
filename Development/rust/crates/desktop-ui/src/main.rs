@@ -21,6 +21,17 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    let mut launch = startup::parse_options(std::env::args_os().skip(1));
+    if let Some(dir) = launch.watch_new_clip.clone() {
+        if let Some(clip) = startup::wait_for_new_clip(
+            &dir,
+            std::time::Duration::from_secs(launch.watch_timeout_secs),
+        ) {
+            launch.paths.push(clip);
+        } else if launch.paths.is_empty() {
+            return Ok(());
+        }
+    }
     let icon = image::load_from_memory_with_format(
         include_bytes!("../../../../assets/app-icon.png"),
         image::ImageFormat::Png,
@@ -36,7 +47,7 @@ fn main() -> eframe::Result {
         })
         .with_inner_size([1360.0, 900.0])
         .with_min_inner_size([1000.0, 740.0]);
-    if capture_hold {
+    if capture_hold || launch.background {
         viewport = viewport.with_active(false);
     }
     let mut graphics = eframe::egui_wgpu::WgpuSetupCreateNew::default();
@@ -59,9 +70,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Simple Video Editor",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             verification::record_desktop_renderer(cc)?;
-            Ok(Box::new(ui::EditorApp::new(cc)?))
+            Ok(Box::new(ui::EditorApp::new(cc, launch)?))
         }),
     )
 }
