@@ -39,7 +39,7 @@ Copy-Item -LiteralPath (Join-Path $editorWorkspace 'README.md'),(Join-Path $edit
 Get-ChildItem -LiteralPath (Join-Path $editorWorkspace 'docs') -Filter '*.md' -File | Copy-Item -Destination $editorRustDocs
 New-Item -ItemType Directory -Path (Join-Path $editorRustDocs 'release-notes'),(Join-Path $editorRustDocs 'images') -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $editorWorkspace 'release-notes') -Filter '*.md' -File | Copy-Item -Destination (Join-Path $editorRustDocs 'release-notes')
-Copy-Item -LiteralPath (Join-Path $editorWorkspace 'docs/images/editor.png') -Destination (Join-Path $editorRustDocs 'images')
+Get-ChildItem -LiteralPath (Join-Path $editorWorkspace 'docs/images') -Filter '*.png' -File | Copy-Item -Destination (Join-Path $editorRustDocs 'images')
 foreach($editorRustDocument in Get-ChildItem -LiteralPath $editorRustDocs -Filter '*.md' -File){
     $editorRustText=[IO.File]::ReadAllText($editorRustDocument.FullName).Replace('](docs/','](').Replace('](../','](')
     [IO.File]::WriteAllText($editorRustDocument.FullName,$editorRustText,[Text.UTF8Encoding]::new($false))

@@ -105,6 +105,13 @@ impl EditorApp {
                 )
                 .color(theme::SECONDARY),
             );
+            ui.label(
+                egui::RichText::new(
+                    "Optional button icon: docs\\images\\stream-deck-icon.png",
+                )
+                .size(12.0)
+                .color(theme::SECONDARY),
+            );
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
