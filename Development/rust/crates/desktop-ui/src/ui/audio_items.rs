@@ -211,30 +211,16 @@ impl EditorApp {
             if let Some(peaks) = self.waveforms.get(&clip.source)
                 && !peaks.is_empty()
             {
-                let gain = 10.0_f32.powf(settings.gain_db as f32 / 20.0);
-                let px_step = 2_i32;
-                let left_px = rect.left().max(visible.left()) as i32;
-                let right_px = rect.right().min(visible.right()) as i32;
-                let sec_per_col = f64::from(px_step) / f64::from(zoom);
-                for pixel in (left_px..right_px).step_by(px_step as usize) {
-                    let h = if settings.muted {
-                        0.0
-                    } else {
-                        let t0 = clip.source_in
-                            + f64::from(pixel as f32 - rect.left()) / f64::from(zoom);
-                        let peak = sample_waveform_peak(peaks, t0, t0 + sec_per_col);
-                        (peak * gain * 15.0).min(16.0)
-                    };
-                    if h >= 0.5 {
-                        cp.line_segment(
-                            [
-                                Pos2::new(pixel as f32, rect.center().y - h),
-                                Pos2::new(pixel as f32, rect.center().y + h),
-                            ],
-                            Stroke::new(1.5, theme::WAVE),
-                        );
-                    }
-                }
+                paint_waveform(
+                    &cp,
+                    rect,
+                    visible,
+                    peaks,
+                    clip.source_in,
+                    zoom,
+                    settings.gain_db,
+                    settings.muted,
+                );
             }
             if selected {
                 cp.rect_stroke(

@@ -2050,25 +2050,23 @@ impl EditorApp {
                                 && let Some(peaks) = self.waveforms.get(&clip.source)
                                 && !peaks.is_empty()
                             {
-                                let left = audio.left().max(visible.left()) as i32;
-                                let right = audio.right().min(visible.right()) as i32;
-                                let px_step = 2_i32;
-                                let sec_per_col = f64::from(px_step) / f64::from(zoom);
-                                for pixel in (left..right).step_by(px_step as usize) {
-                                    let t0 = clip.source_in
-                                        + f64::from(pixel as f32 - audio.left()) / f64::from(zoom);
-                                    let peak = sample_waveform_peak(peaks, t0, t0 + sec_per_col);
-                                    let h = (peak * 16.0).min(16.5);
-                                    if h >= 0.5 {
-                                        painter.line_segment(
-                                            [
-                                                Pos2::new(pixel as f32, audio.center().y - h),
-                                                Pos2::new(pixel as f32, audio.center().y + h),
-                                            ],
-                                            Stroke::new(1.5, theme::WAVE),
-                                        );
-                                    }
-                                }
+                                let adjustment = self
+                                    .editor
+                                    .metadata()
+                                    .adjustments
+                                    .get(&clip.id)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                paint_waveform(
+                                    &painter,
+                                    audio,
+                                    visible,
+                                    peaks,
+                                    clip.source_in,
+                                    zoom,
+                                    adjustment.gain_db,
+                                    adjustment.muted,
+                                );
                             }
                             let highlight_handled = self.paint_highlight_overlay(
                                 ui,
@@ -2793,7 +2791,7 @@ impl EditorApp {
             });
         format!(
             "{:?}|{:?}|{:?}|{:?}|{}|{}",
-            mapped.map(|(id, source, _)| (id, source)),
+            mapped.map(|(_, source, _)| source),
             source,
             adjustment,
             output,
@@ -3379,7 +3377,7 @@ impl EditorApp {
                     .unwrap_or(0.0),
                 end,
                 playing: self.playing,
-                scrubbing: self.scrub.is_some(),
+                scrubbing: self.scrub.is_some() || self.drag.as_ref().is_some_and(|d| d.mode != 0),
                 volume: self.volume,
                 hdr_preview,
                 steps: self.stepping.as_ref().map_or(0, |s| s.count),
@@ -3901,6 +3899,61 @@ fn preview_scrubber(ui: &mut egui::Ui, position: &mut f64, duration: f64) -> egu
         "Preview position",
     )
 }
+pub(super) fn waveform_bar_height(peak: f32, gain: f32, half_height: f32) -> f32 {
+    let scaled = (peak * gain).max(0.0);
+    if scaled <= 0.002 {
+        return 0.0;
+    }
+    let db = 20.0 * scaled.log10();
+    let norm = ((db + 54.0) / 54.0).clamp(0.0, 1.0).powf(1.35);
+    (norm * half_height).min(half_height)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_waveform(
+    painter: &egui::Painter,
+    rect: Rect,
+    visible: Rect,
+    peaks: &[f32],
+    source_in: f64,
+    zoom: f32,
+    gain_db: f64,
+    muted: bool,
+) {
+    let left_x = rect.left().max(visible.left());
+    let right_x = rect.right().min(visible.right());
+    if right_x <= left_x {
+        return;
+    }
+    let center_y = rect.center().y;
+    painter.line_segment(
+        [Pos2::new(left_x, center_y), Pos2::new(right_x, center_y)],
+        Stroke::new(1.0, theme::BORDER.gamma_multiply(0.55)),
+    );
+    if muted || peaks.is_empty() {
+        return;
+    }
+    let gain = 10.0_f32.powf(gain_db as f32 / 20.0);
+    let half_h = (rect.height() * 0.44).max(4.0);
+    let px_step = 2_i32;
+    let left = left_x.floor() as i32;
+    let right = right_x.ceil() as i32;
+    let sec_per_col = f64::from(px_step) / f64::from(zoom);
+    for pixel in (left..right).step_by(px_step as usize) {
+        let x = pixel as f32;
+        let t0 = source_in + f64::from(x - rect.left()) / f64::from(zoom);
+        let peak = sample_waveform_peak(peaks, t0, t0 + sec_per_col);
+        let h = waveform_bar_height(peak, gain, half_h);
+        if h >= 0.75 {
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(x, center_y - h), Pos2::new(x + 1.0, center_y + h)),
+                0.0,
+                theme::WAVE,
+            );
+        }
+    }
+}
+
 pub(super) fn sample_waveform_peak(peaks: &[f32], start: f64, end: f64) -> f32 {
     if peaks.is_empty() {
         return 0.0;
