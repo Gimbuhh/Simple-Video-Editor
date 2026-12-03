@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/editor-core", "crates/project-store", "crates/sve-inspect", "crates/media-path", "crates/native-mpv", "crates/sve-playback-lab", "crates/platform-windows", "crates/media-engine", "crates/desktop-ui"]
+members = ["crates/editor-core", "crates/project-store", "crates/sve-inspect", "crates/media-path", "crates/native-mpv", "crates/sve-playback-lab", "crates/platform-windows", "crates/media-engine", "crates/sve-highlight", "crates/desktop-ui"]
 resolver = "2"
 
 # Private engine/tool crate version. The application version is authoritative
