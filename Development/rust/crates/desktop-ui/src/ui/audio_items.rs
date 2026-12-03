@@ -14,10 +14,22 @@ impl EditorApp {
         let enabled = video.is_some_and(|id| matching_audio(&self.editor, id).is_some());
         let response = if in_menu {
             ui.add_enabled(enabled, egui::Button::new("Link audio"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
-            ui.add_enabled(enabled, theme::button("Link audio"))
+            let full_w = ui.available_width();
+            ui.add_enabled_ui(enabled, |ui| {
+                theme::studio_button(
+                    ui,
+                    theme::ButtonTone::Soft,
+                    Some(icons::Icon::Waveform),
+                    None,
+                    "Link audio",
+                    Vec2::new(full_w, 29.0),
+                    29.0,
+                )
+            })
+            .inner
         }
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_disabled_hover_text("Align audio with the video and match its trim before linking.");
         self.controls.insert("link-audio", response.rect);
         if response.clicked()
@@ -28,6 +40,8 @@ impl EditorApp {
                 Ok(()) => {
                     self.selected_audio = None;
                     self.selected = Some(video);
+                    self.inspector_tab = 0;
+                    self.settings = false;
                     self.library_preview = false;
                     self.playing = false;
                     self.scrub = None;
@@ -60,6 +74,8 @@ impl EditorApp {
         match separate_audio(&mut self.editor, id) {
             Ok(id) => {
                 self.selected_audio = Some(id);
+                self.inspector_tab = 1;
+                self.settings = false;
                 self.library_preview = false;
                 self.playing = false;
                 self.request_key.clear();

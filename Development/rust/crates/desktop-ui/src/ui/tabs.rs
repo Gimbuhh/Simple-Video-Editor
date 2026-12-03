@@ -355,6 +355,9 @@ impl EditorApp {
                 if active_is_blank {
                     self.reset_transient_interaction();
                     let _ = self.take_active_as_slot(slot);
+                    if self.verification.is_none() && self.editor.metadata().sources.len() == 1 {
+                        self.left_collapsed = true;
+                    }
                     self.sync_selection();
                     self.update_dirty();
                     if !self.background_launch {
@@ -386,15 +389,21 @@ impl EditorApp {
         egui::TopBottomPanel::top("tabs")
             .frame(
                 egui::Frame::new()
-                    .fill(theme::RAIL)
-                    .inner_margin(egui::Margin::symmetric(8, 3)),
+                    .fill(theme::CANVAS)
+                    .inner_margin(egui::Margin {
+                        left: 10,
+                        right: 10,
+                        top: 5,
+                        bottom: 2,
+                    }),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     egui::ScrollArea::horizontal()
                         .id_salt("tab-strip")
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let ppp = ui.pixels_per_point();
                             for tab_id in tab_ids {
                                 let is_active = tab_id == self.active_tab_id;
                                 let (title, dirty, has_suggestion) = if is_active {
@@ -412,81 +421,160 @@ impl EditorApp {
                                 } else {
                                     continue;
                                 };
+                                let tab_enabled = is_active || (!self.busy && !self.exporting);
+                                let close_enabled = !is_active || (!self.busy && !self.exporting);
+                                let galley = egui::WidgetText::from(title.as_str()).into_galley(
+                                    ui,
+                                    Some(egui::TextWrapMode::Truncate),
+                                    170.0,
+                                    egui::TextStyle::Small,
+                                );
+                                let lead_w = if has_suggestion { 14.0 } else { 0.0 };
+                                let dot_w = if dirty { 10.0 } else { 0.0 };
+                                let tab_w = (10.0 + lead_w + galley.size().x + dot_w + 26.0)
+                                    .clamp(88.0, 224.0);
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(Vec2::new(tab_w, 27.0), Sense::click());
+                                let close_rect = Rect::from_center_size(
+                                    Pos2::new(rect.right() - 13.0, rect.center().y),
+                                    Vec2::splat(17.0),
+                                );
+                                let close_resp = ui
+                                    .interact(
+                                        close_rect,
+                                        ui.id().with(("tab-close", tab_id)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Close tab");
+                                let hover_t = ui.ctx().animate_bool_with_time(
+                                    ui.id().with(("tab-h", tab_id)),
+                                    !is_active && tab_enabled && resp.hovered(),
+                                    0.12,
+                                );
+                                let close_h = ui.ctx().animate_bool_with_time(
+                                    ui.id().with(("tab-ch", tab_id)),
+                                    close_enabled && close_resp.hovered(),
+                                    0.11,
+                                );
+                                let painter = ui.painter();
                                 let fill = if is_active {
                                     theme::SURFACE
                                 } else {
-                                    theme::PANEL
+                                    theme::lerp_color(theme::PANEL, theme::HOVER, hover_t * 0.75)
                                 };
-                                let stroke = Stroke::new(
-                                    1.0,
-                                    if is_active {
-                                        theme::BORDER_STRONG
-                                    } else {
-                                        theme::BORDER
-                                    },
+                                let border = if is_active {
+                                    theme::BORDER_STRONG
+                                } else {
+                                    theme::lerp_color(
+                                        theme::BORDER,
+                                        theme::BORDER_STRONG,
+                                        hover_t * 0.7,
+                                    )
+                                };
+                                painter.rect(
+                                    rect,
+                                    8.0,
+                                    fill,
+                                    Stroke::new(1.0, border),
+                                    egui::StrokeKind::Inside,
                                 );
-                                egui::Frame::new()
-                                    .fill(fill)
-                                    .stroke(stroke)
-                                    .corner_radius(egui::CornerRadius::same(4))
-                                    .inner_margin(egui::Margin::symmetric(8, 3))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            let label_text = format!(
-                                                "{title}{}{}",
-                                                if has_suggestion { " ★" } else { "" },
-                                                if dirty { " •" } else { "" }
-                                            );
-                                            let tab_btn = ui
-                                                .add_enabled(
-                                                    is_active || (!self.busy && !self.exporting),
-                                                    egui::Button::new(
-                                                        egui::RichText::new(label_text)
-                                                            .size(12.5)
-                                                            .color(if is_active {
-                                                                theme::TEXT
-                                                            } else {
-                                                                theme::SECONDARY
-                                                            }),
-                                                    )
-                                                    .frame(false)
-                                                    .truncate(),
-                                                )
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                            if tab_btn.clicked() && !is_active {
-                                                switch_to = Some(tab_id);
-                                            }
-                                            let close_enabled =
-                                                !is_active || (!self.busy && !self.exporting);
-                                            let close_btn = ui
-                                                .add_enabled(
-                                                    close_enabled,
-                                                    egui::Button::new(
-                                                        egui::RichText::new("×")
-                                                            .size(12.5)
-                                                            .color(theme::SECONDARY),
-                                                    )
-                                                    .frame(false),
-                                                )
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                .on_hover_text("Close tab");
-                                            if close_btn.clicked() {
-                                                close_id = Some(tab_id);
-                                            }
-                                        });
-                                    });
+                                if is_active {
+                                    theme::paint_top_specular(painter, rect, 8.0);
+                                    // Crisp cobalt active bar along bottom-center.
+                                    painter.line_segment(
+                                        [
+                                            Pos2::new(rect.left() + 10.0, rect.bottom() - 1.0),
+                                            Pos2::new(rect.right() - 10.0, rect.bottom() - 1.0),
+                                        ],
+                                        Stroke::new(1.5, theme::ACCENT),
+                                    );
+                                }
+                                let mut cursor_x = rect.left() + 9.0;
+                                if has_suggestion {
+                                    icons::paint(
+                                        painter,
+                                        Pos2::new(cursor_x + 4.5, rect.center().y),
+                                        10.0,
+                                        icons::Icon::Sparkle,
+                                        theme::SUGGEST,
+                                    );
+                                    cursor_x += 14.0;
+                                }
+                                let fg = if is_active {
+                                    theme::TEXT
+                                } else {
+                                    theme::lerp_color(theme::SECONDARY, theme::TEXT, hover_t)
+                                };
+                                let ink = if galley.mesh_bounds.is_positive() {
+                                    galley.mesh_bounds
+                                } else {
+                                    galley.rect
+                                };
+                                let origin = Pos2::new(
+                                    (cursor_x * ppp).round() / ppp,
+                                    ((rect.center().y - ink.center().y) * ppp).round() / ppp,
+                                );
+                                let gw = galley.size().x;
+                                painter
+                                    .with_clip_rect(Rect::from_min_max(
+                                        Pos2::new(rect.left() + 4.0, rect.top()),
+                                        Pos2::new(close_rect.left() - 2.0, rect.bottom()),
+                                    ))
+                                    .galley(origin, galley, fg);
+                                if dirty {
+                                    let dot_x = (cursor_x + gw + 6.0).min(close_rect.left() - 5.0);
+                                    painter.circle_filled(
+                                        Pos2::new(dot_x, rect.center().y),
+                                        2.5,
+                                        if is_active {
+                                            theme::ACCENT_SOFT
+                                        } else {
+                                            theme::MUTED
+                                        },
+                                    );
+                                }
+                                if close_h > 0.01 {
+                                    painter.rect_filled(
+                                        close_rect,
+                                        5.0,
+                                        theme::HOVER.gamma_multiply(close_h),
+                                    );
+                                }
+                                let close_fg = if !close_enabled {
+                                    theme::MUTED.gamma_multiply(0.5)
+                                } else {
+                                    theme::lerp_color(theme::MUTED, theme::TEXT, close_h)
+                                };
+                                icons::paint(
+                                    painter,
+                                    close_rect.center(),
+                                    9.0,
+                                    icons::Icon::Close,
+                                    close_fg,
+                                );
+                                if close_resp.clicked() && close_enabled {
+                                    close_id = Some(tab_id);
+                                } else if resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                    && !is_active
+                                    && tab_enabled
+                                {
+                                    switch_to = Some(tab_id);
+                                }
                             }
                             if ui
-                                .add_enabled(
-                                    !self.busy && !self.exporting,
-                                    egui::Button::new(
-                                        egui::RichText::new("+").size(13.0).color(theme::SECONDARY),
+                                .add_enabled_ui(!self.busy && !self.exporting, |ui| {
+                                    theme::icon_button(
+                                        ui,
+                                        icons::Icon::Plus,
+                                        "New tab",
+                                        theme::ButtonTone::Ghost,
+                                        26.0,
                                     )
-                                    .frame(false),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("New tab")
+                                })
+                                .inner
                                 .clicked()
                             {
                                 add_new = true;

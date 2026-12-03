@@ -1558,45 +1558,37 @@ impl EditorApp {
                             }
                         }
                     }
-                    119 | 127 => {
-                        let key = ["inspector-audio", "inspector-framing", "inspector-color"]
-                            [test.focus_steps];
+                    119 => {
+                        let key = ["inspector-framing", "inspector-audio"][test.focus_steps];
                         test.pointer(self.controls[key].center(), Some(true));
-                        test.phase += 1;
+                        test.phase = 120;
                     }
-                    120 | 128 => {
-                        let key = ["inspector-audio", "inspector-framing", "inspector-color"]
-                            [test.focus_steps];
+                    120 => {
+                        let key = ["inspector-framing", "inspector-audio"][test.focus_steps];
                         test.pointer(self.controls[key].center(), Some(false));
-                        // Let the disclosure animation settle before targeting the next moving header.
-                        test.inspector_ready_at = Instant::now() + Duration::from_millis(300);
-                        test.phase += 1;
+                        test.inspector_ready_at = Instant::now() + Duration::from_millis(260);
+                        test.phase = 121;
                     }
-                    121 | 129 if Instant::now() >= test.inspector_ready_at => {
-                        let key = ["audio-mute", "framing-mode", "recording-interpretation"]
-                            [test.focus_steps];
-                        if self.controls.contains_key(key) == (test.phase == 121) {
+                    121 if Instant::now() >= test.inspector_ready_at => {
+                        let ready = if test.focus_steps == 0 {
+                            self.controls.contains_key("framing-mode")
+                                && self.controls.contains_key("recording-interpretation")
+                        } else {
+                            self.controls.contains_key("audio-mute")
+                                && self.controls.contains_key("audio-volume")
+                        };
+                        if ready {
                             if SavedProject::capture(&self.editor)
                                 != *test.precision.as_ref().unwrap()
                             {
-                                return Err(
-                                    "Expanding or collapsing inspector groups changed the project"
-                                        .into(),
-                                );
+                                return Err("Switching inspector tabs changed the project".into());
                             }
                             test.focus_steps += 1;
-                            test.phase = if test.focus_steps < 3 {
-                                test.phase - 2
-                            } else {
-                                test.phase + 1
-                            };
+                            test.phase = if test.focus_steps < 2 { 119 } else { 122 };
                         }
                     }
                     122 => {
-                        if ["audio-volume", "trim-reset"]
-                            .iter()
-                            .any(|key| self.controls[key].right() > ctx.screen_rect().right())
-                        {
+                        if self.controls["audio-volume"].right() > ctx.screen_rect().right() {
                             return Err("Expanded inspector controls overflow the window".into());
                         }
                         ctx.send_viewport_cmd(
@@ -1637,8 +1629,31 @@ impl EditorApp {
                     }
                     126 => {
                         test.pointer(self.controls["undo"].center(), Some(false));
-                        test.focus_steps = 0;
                         test.phase = 127;
+                    }
+                    127 => {
+                        test.pointer(self.controls["inspector-trim"].center(), Some(true));
+                        test.phase = 128;
+                    }
+                    128 => {
+                        test.pointer(self.controls["inspector-trim"].center(), Some(false));
+                        test.inspector_ready_at = Instant::now() + Duration::from_millis(260);
+                        test.phase = 129;
+                    }
+                    129 if Instant::now() >= test.inspector_ready_at => {
+                        if self.controls.contains_key("trim-reset")
+                            && !self.controls.contains_key("audio-mute")
+                        {
+                            if SavedProject::capture(&self.editor)
+                                != *test.precision.as_ref().unwrap()
+                            {
+                                return Err(
+                                    "Returning to the Trim inspector tab changed the project"
+                                        .into(),
+                                );
+                            }
+                            test.phase = 130;
+                        }
                     }
                     130 => {
                         test.checks.push("Inspector starts with trim only; all advanced groups expand/collapse without editing, and audio mute undoes exactly".into());

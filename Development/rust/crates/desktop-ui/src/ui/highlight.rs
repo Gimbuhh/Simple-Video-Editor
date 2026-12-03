@@ -5,6 +5,7 @@ pub(super) struct PendingHighlight {
     pub clip_id: ClipId,
     pub cancel: Cancel,
     pub auto_apply: bool,
+    pub started_at: Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +118,7 @@ impl EditorApp {
             clip_id: clip.id,
             cancel: cancel.clone(),
             auto_apply,
+            started_at: Instant::now(),
         });
 
         let tx = self.tx.clone();
@@ -191,9 +193,17 @@ impl EditorApp {
                         self.accept_highlight();
                     } else {
                         self.message.clear();
+                        let dur = (end - start).max(0.0);
+                        self.show_toast(format!(
+                            "Highlight found: {} – {} ({:.1}s)",
+                            time(start),
+                            time(end),
+                            dur
+                        ));
                     }
                 } else {
                     self.message = "No clear highlight found".into();
+                    self.show_toast("No clear highlight found in this section".into());
                 }
             }
             Err(err) => {
@@ -301,7 +311,11 @@ impl EditorApp {
                 self.seek(updated.timeline_start);
             }
         }
+        let trimmed_dur = (active.end - active.start).max(0.0);
         self.message.clear();
+        self.show_toast(format!(
+            "Trimmed to highlight ({trimmed_dur:.1}s) · Ctrl+Z to undo"
+        ));
     }
 
     pub(super) fn dismiss_highlight(&mut self) {
@@ -309,23 +323,36 @@ impl EditorApp {
     }
 
     pub(super) fn highlight_toolbar_controls(&mut self, ui: &mut egui::Ui) {
-        for key in [
-            "suggest-highlight",
-            "highlight-cancel",
-            "highlight-preview",
-            "highlight-accept",
-            "highlight-dismiss",
-        ] {
-            self.controls.remove(key);
-        }
+        self.controls.remove("suggest-highlight");
+        self.controls.remove("highlight-cancel");
 
         if self.highlight.pending.is_some() {
-            ui.separator();
-            ui.spinner();
-            ui.label(egui::RichText::new("Finding highlight…").color(theme::SECONDARY));
-            let cancel = ui
-                .add(theme::row_button("Cancel"))
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(theme::SUGGEST_SURFACE)
+                .stroke(Stroke::new(1.0, theme::SUGGEST.gamma_multiply(0.45)))
+                .corner_radius(egui::CornerRadius::same(7))
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("Finding highlight…")
+                                .size(12.2)
+                                .color(theme::SUGGEST_TEXT),
+                        );
+                    });
+                });
+            let cancel = theme::studio_button(
+                ui,
+                theme::ButtonTone::Ghost,
+                None,
+                None,
+                "Cancel",
+                Vec2::new(56.0, 26.0),
+                26.0,
+            );
             self.controls.insert("highlight-cancel", cancel.rect);
             if cancel.clicked() {
                 self.highlight.cancel_pending();
@@ -333,47 +360,22 @@ impl EditorApp {
             return;
         }
 
-        if let Some(active) = &self.highlight.active {
-            let range_text = format!("{} – {}", time(active.start), time(active.end));
-            ui.separator();
-            let preview = ui
-                .add(theme::row_button("Preview"))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("Play suggested highlight ({range_text})"));
-            self.controls.insert("highlight-preview", preview.rect);
-            if preview.clicked() {
-                self.preview_highlight();
-            }
-            let accept = ui
-                .add(
-                    theme::row_button("Accept")
-                        .fill(theme::SUGGEST_SURFACE)
-                        .stroke(Stroke::new(1.0, theme::SUGGEST)),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Apply the suggested trim (undoable with Ctrl+Z)");
-            self.controls.insert("highlight-accept", accept.rect);
-            if accept.clicked() {
-                self.accept_highlight();
-                return;
-            }
-            let dismiss = ui
-                .add(theme::row_button("Dismiss"))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Dismiss suggestion (Esc)");
-            self.controls.insert("highlight-dismiss", dismiss.rect);
-            if dismiss.clicked() {
-                self.dismiss_highlight();
-            }
-            return;
-        }
-
         if !self.timeline().clips().is_empty() {
-            ui.separator();
+            ui.add_space(4.0);
             let enabled = self.can_suggest_highlight();
             let suggest = ui
-                .add_enabled(enabled, theme::row_button("Suggest highlight"))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .add_enabled_ui(enabled, |ui| {
+                    theme::studio_button(
+                        ui,
+                        theme::ButtonTone::Amber,
+                        Some(icons::Icon::Sparkle),
+                        None,
+                        "Suggest highlight",
+                        Vec2::new(138.0, 27.0),
+                        27.0,
+                    )
+                })
+                .inner
                 .on_hover_text("Analyze the selected section and propose trim boundaries")
                 .on_disabled_hover_text(
                     "Select a video section of at least 15 seconds to suggest a highlight",
@@ -400,13 +402,49 @@ impl EditorApp {
         visible: Rect,
         zoom: f32,
     ) -> bool {
+        let linked = if separated { video } else { video.union(audio) };
+
+        // Sweeping amber light shimmer across the clip while analyzing.
+        if let Some(pending) = &self.highlight.pending
+            && pending.clip_id == clip.id
+        {
+            let elapsed = pending.started_at.elapsed().as_secs_f32();
+            let cycle = (elapsed * 0.95) % 1.35;
+            let t = (cycle / 1.05).clamp(0.0, 1.0);
+            let cp = painter.with_clip_rect(linked.intersect(visible));
+            cp.rect_stroke(
+                linked,
+                6.0,
+                Stroke::new(1.5, theme::SUGGEST.gamma_multiply(0.55)),
+                egui::StrokeKind::Inside,
+            );
+            let band_w = (linked.width() * 0.28).clamp(56.0, 180.0);
+            let sweep_x = linked.left() - band_w + t * (linked.width() + band_w * 2.0);
+            let steps = 12;
+            for step in 0..steps {
+                let u = step as f32 / steps as f32;
+                let bell = (u * std::f32::consts::PI).sin().powi(2);
+                let x0 = sweep_x + u * band_w;
+                let x1 = sweep_x + (step + 1) as f32 / steps as f32 * band_w;
+                cp.rect_filled(
+                    Rect::from_min_max(Pos2::new(x0, linked.top()), Pos2::new(x1, linked.bottom())),
+                    0.0,
+                    theme::SUGGEST.gamma_multiply(0.28 * bell),
+                );
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+            return false;
+        }
+
         let Some(active) = self.highlight.active.clone() else {
             return false;
         };
         if active.clip_id != clip.id {
             return false;
         }
-        let linked = if separated { video } else { video.union(audio) };
+        let reveal_t =
+            ui.ctx()
+                .animate_bool_with_time(ui.id().with(("hl-reveal", clip.id.0)), true, 0.22);
         let prop_left = (video.left() + (active.start - clip.source_in) as f32 * zoom)
             .clamp(video.left(), video.right());
         let prop_right = (video.left() + (active.end - clip.source_in) as f32 * zoom)
@@ -414,7 +452,7 @@ impl EditorApp {
 
         let cp = painter.with_clip_rect(linked.intersect(visible));
         // Softly dim excluded head/tail without obscuring thumbnails or waveforms.
-        let excluded_tint = Color32::from_black_alpha(125);
+        let excluded_tint = Color32::from_black_alpha((145.0 * reveal_t) as u8);
         if prop_left > linked.left() + 0.5 {
             cp.rect_filled(
                 Rect::from_min_max(linked.min, Pos2::new(prop_left, linked.bottom())),
@@ -430,25 +468,25 @@ impl EditorApp {
             );
         }
 
-        // Visually distinct warm amber frame around the proposed highlight range.
+        // Signature warm amber highlight bracket [   ] around the proposed range.
         let kept = Rect::from_min_max(
             Pos2::new(prop_left, linked.top()),
             Pos2::new(prop_right, linked.bottom()),
         );
-        cp.rect_filled(kept, 0.0, theme::SUGGEST.gamma_multiply(0.08));
+        cp.rect_filled(kept, 0.0, theme::SUGGEST.gamma_multiply(0.09 * reveal_t));
         cp.line_segment(
             [
-                Pos2::new(prop_left, linked.top() + 1.0),
-                Pos2::new(prop_right, linked.top() + 1.0),
+                Pos2::new(prop_left, linked.top() + 1.25),
+                Pos2::new(prop_right, linked.top() + 1.25),
             ],
-            Stroke::new(2.0, theme::SUGGEST),
+            Stroke::new(2.5, theme::SUGGEST.gamma_multiply(reveal_t)),
         );
         cp.line_segment(
             [
-                Pos2::new(prop_left, linked.bottom() - 1.0),
-                Pos2::new(prop_right, linked.bottom() - 1.0),
+                Pos2::new(prop_left, linked.bottom() - 1.25),
+                Pos2::new(prop_right, linked.bottom() - 1.25),
             ],
-            Stroke::new(2.0, theme::SUGGEST),
+            Stroke::new(2.5, theme::SUGGEST.gamma_multiply(reveal_t)),
         );
 
         let mut handled_pointer = false;
@@ -478,6 +516,11 @@ impl EditorApp {
                     .active
                     .as_ref()
                     .is_some_and(|a| a.drag == Some(edge));
+            let edge_t = ui.ctx().animate_bool_with_time(
+                ui.id().with(("hl-edge-h", clip.id.0, edge)),
+                active_edge,
+                0.11,
+            );
             if active_edge {
                 handled_pointer = true;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -526,24 +569,139 @@ impl EditorApp {
                 state.drag = None;
             }
 
-            // Paint crisp boundary bar + tactile grip pill.
-            cp.line_segment(
-                [Pos2::new(x, linked.top()), Pos2::new(x, linked.bottom())],
-                Stroke::new(if active_edge { 3.0 } else { 2.0 }, theme::SUGGEST),
+            // Bold amber end-cap bracket handle [ / ] with inner dark grip bar.
+            let handle_w = 8.0 + 2.0 * edge_t;
+            let handle_x = if edge == 1 { x } else { x - handle_w };
+            let handle_rect = Rect::from_min_size(
+                Pos2::new(handle_x, linked.top()),
+                Vec2::new(handle_w, linked.height()),
             );
-            let pill_x = if edge == 1 { x } else { x - 7.0 };
-            let pill = Rect::from_min_size(
-                Pos2::new(pill_x, video.center().y - 11.0),
-                Vec2::new(7.0, 22.0),
-            );
-            cp.rect_filled(pill, 2.5, theme::SUGGEST);
+            let corner = if edge == 1 {
+                egui::CornerRadius {
+                    nw: 5,
+                    sw: 5,
+                    ne: 0,
+                    se: 0,
+                }
+            } else {
+                egui::CornerRadius {
+                    nw: 0,
+                    sw: 0,
+                    ne: 5,
+                    se: 5,
+                }
+            };
+            let amber = theme::lerp_color(theme::SUGGEST, Color32::from_rgb(255, 192, 72), edge_t);
+            cp.rect_filled(handle_rect, corner, amber.gamma_multiply(reveal_t));
             cp.line_segment(
                 [
-                    Pos2::new(pill.center().x, pill.top() + 5.0),
-                    Pos2::new(pill.center().x, pill.bottom() - 5.0),
+                    Pos2::new(handle_rect.center().x, handle_rect.center().y - 10.0),
+                    Pos2::new(handle_rect.center().x, handle_rect.center().y + 10.0),
                 ],
-                Stroke::new(1.5, theme::CANVAS),
+                Stroke::new(2.0, Color32::from_rgb(26, 18, 4)),
             );
+        }
+
+        // Floating pill toolbar anchored directly above the highlighted bracket:
+        // [ ✦ 46.8s  Preview  Accept  × ]
+        let dur = (active.end - active.start).max(0.0);
+        let range_text = format!("{} – {}", time(active.start), time(active.end));
+        let bar_w = 242.0_f32;
+        let bar_h = 26.0_f32;
+        let ideal_x = ((prop_left + prop_right) * 0.5 - bar_w * 0.5).clamp(
+            visible.left() + 68.0,
+            (visible.right() - bar_w - 8.0).max(visible.left() + 68.0),
+        );
+        let bar_y = (video.top() - bar_h - 3.0).max(visible.top() + 1.0);
+        let bar_rect = Rect::from_min_size(Pos2::new(ideal_x, bar_y), Vec2::new(bar_w, bar_h));
+
+        let mut do_preview = false;
+        let mut do_accept = false;
+        let mut do_dismiss = false;
+
+        let bar_painter = ui.painter();
+        bar_painter.rect(
+            bar_rect,
+            13.0,
+            Color32::from_rgba_unmultiplied(17, 19, 25, 245),
+            Stroke::new(1.0, theme::SUGGEST.gamma_multiply(0.62)),
+            egui::StrokeKind::Inside,
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(bar_rect.shrink2(Vec2::new(6.0, 2.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (ico_r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                icons::paint(
+                    ui.painter(),
+                    ico_r.center(),
+                    11.0,
+                    icons::Icon::Sparkle,
+                    theme::SUGGEST,
+                );
+                ui.label(
+                    egui::RichText::new(format!("{dur:.1}s"))
+                        .monospace()
+                        .size(11.5)
+                        .color(theme::SUGGEST_TEXT),
+                )
+                .on_hover_text(&range_text);
+
+                let preview = theme::studio_button(
+                    ui,
+                    theme::ButtonTone::Soft,
+                    None,
+                    None,
+                    "Preview",
+                    Vec2::new(56.0, 20.0),
+                    20.0,
+                )
+                .on_hover_text(format!("Play suggested highlight ({range_text})"));
+                self.controls.insert("highlight-preview", preview.rect);
+                if preview.clicked() {
+                    do_preview = true;
+                }
+
+                let accept = theme::studio_button(
+                    ui,
+                    theme::ButtonTone::AmberSolid,
+                    None,
+                    None,
+                    "Accept",
+                    Vec2::new(54.0, 20.0),
+                    20.0,
+                )
+                .on_hover_text("Apply the suggested trim (undoable with Ctrl+Z)");
+                self.controls.insert("highlight-accept", accept.rect);
+                if accept.clicked() {
+                    do_accept = true;
+                }
+
+                let dismiss = theme::icon_button(
+                    ui,
+                    icons::Icon::Close,
+                    "Dismiss suggestion (Esc)",
+                    theme::ButtonTone::Ghost,
+                    20.0,
+                );
+                self.controls.insert("highlight-dismiss", dismiss.rect);
+                if dismiss.clicked() {
+                    do_dismiss = true;
+                }
+            },
+        );
+        if ui.rect_contains_pointer(bar_rect) {
+            handled_pointer = true;
+        }
+
+        if do_preview {
+            self.preview_highlight();
+        } else if do_accept {
+            self.accept_highlight();
+        } else if do_dismiss {
+            self.dismiss_highlight();
         }
 
         handled_pointer

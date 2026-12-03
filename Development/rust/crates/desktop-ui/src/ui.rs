@@ -3,6 +3,7 @@ mod audio_verification;
 mod click_verification;
 mod clip_actions;
 mod highlight;
+mod icons;
 mod interaction_verification;
 mod preview_benchmark;
 mod quick_clip;
@@ -161,6 +162,9 @@ pub struct EditorApp {
     inbox_stop: Cancel,
     pending_incoming: Vec<crate::startup::IncomingClipRequest>,
     incoming_tab_jobs: usize,
+    left_collapsed: bool,
+    inspector_tab: usize,
+    toast: Option<(String, Instant)>,
 }
 impl EditorApp {
     pub fn new(
@@ -186,6 +190,9 @@ impl EditorApp {
         };
         let recovery = Arc::new(Recovery::new(&data)?);
         let startup_paths = launch.paths;
+        let left_collapsed = (launch.background || launch.add_to_timeline)
+            && startup_paths.len() == 1
+            && verification.is_none();
         // Explicit files take priority, as in 1.0.x. Other interrupted sessions
         // remain available on the next launch without filenames.
         let startup_recovery = if startup_paths.is_empty() {
@@ -305,7 +312,13 @@ impl EditorApp {
             inbox_stop,
             pending_incoming: Vec::new(),
             incoming_tab_jobs: 0,
+            left_collapsed,
+            inspector_tab: 0,
+            toast: None,
         })
+    }
+    pub(super) fn show_toast(&mut self, text: String) {
+        self.toast = Some((text, Instant::now()));
     }
     fn dirty(&self) -> bool {
         self.dirty_cache
@@ -1454,8 +1467,26 @@ impl EditorApp {
         egui::TopBottomPanel::top("header")
             .frame(theme::top_bar_frame())
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let file = theme::menu_button(ui, "File", |ui| {
+                let mut left_edge = ui.min_rect().left();
+                let mut right_edge = ui.max_rect().right();
+                let row = ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if theme::icon_button(
+                        ui,
+                        icons::Icon::Sidebar,
+                        if self.left_collapsed {
+                            "Show clips sidebar"
+                        } else {
+                            "Hide clips sidebar"
+                        },
+                        theme::ButtonTone::Ghost,
+                        28.0,
+                    )
+                    .clicked()
+                    {
+                        self.left_collapsed = !self.left_collapsed;
+                    }
+                    let file = theme::ghost_menu_button(ui, "File", None, |ui| {
                         let new = ui.add_enabled(!self.busy, egui::Button::new("New project"));
                         self.controls.insert("file-new", new.rect);
                         if new
@@ -1511,66 +1542,162 @@ impl EditorApp {
                     })
                     .response
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    file.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "File")
+                    });
                     self.controls.insert("file-menu", file.rect);
-                    let title_width = (ui.available_width() - 220.0).max(0.0);
+                    left_edge = file.rect.right() + 12.0;
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let has_content = !self.editor.timeline().clips().is_empty()
+                            || !self.editor.metadata().audio_items.is_empty();
+                        let export = ui
+                            .add_enabled_ui(!self.busy && has_content, |ui| {
+                                theme::studio_button(
+                                    ui,
+                                    theme::ButtonTone::Primary,
+                                    None,
+                                    Some(icons::Icon::Export),
+                                    "Export",
+                                    Vec2::new(102.0, 34.0),
+                                    34.0,
+                                )
+                            })
+                            .inner;
+                        self.controls.insert("export", export.rect);
+                        if export.clicked() {
+                            self.export();
+                        }
+                        self.more_options(ui);
+                        let save_btn = ui
+                            .add_enabled_ui(!self.busy && has_content, |ui| {
+                                theme::studio_button(
+                                    ui,
+                                    theme::ButtonTone::Ghost,
+                                    Some(icons::Icon::Save),
+                                    None,
+                                    "Save",
+                                    Vec2::new(68.0, 28.0),
+                                    28.0,
+                                )
+                            })
+                            .inner;
+                        if save_btn.clicked() {
+                            self.save(false);
+                        }
+                        right_edge = save_btn.rect.left() - 12.0;
+                    });
+                });
+
+                // Paint true window-centered project title + subtle resolution badge.
+                let bar_rect = row.response.rect;
+                if right_edge > left_edge + 48.0 {
                     let project_name = self
                         .path
                         .as_ref()
                         .and_then(|p| p.file_stem())
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "Untitled".into());
-                    ui.add_sized(
-                        Vec2::new(title_width, 34.0),
-                        egui::Label::new(
-                            egui::RichText::new(format!(
-                                "{project_name}{}",
-                                if self.dirty() { " •" } else { "" }
-                            ))
-                            .color(if self.dirty() {
-                                theme::TEXT
-                            } else {
-                                theme::SECONDARY
-                            }),
-                        )
-                        .truncate(),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let export = ui
-                            .add_enabled(
-                                !self.busy
-                                    && (!self.editor.timeline().clips().is_empty()
-                                        || !self.editor.metadata().audio_items.is_empty()),
-                                theme::button(egui::RichText::new("Export").color(Color32::WHITE))
-                                    .fill(theme::PRIMARY)
-                                    .stroke(Stroke::new(1.0, theme::PRIMARY_HOVER))
-                                    .frame(true)
-                                    .min_size(Vec2::new(100.0, 34.0)),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        self.controls.insert("export", export.rect);
-                        if export.clicked() {
-                            self.export();
-                        }
-                        self.more_options(ui);
-                        if ui
-                            .add_enabled(
-                                !self.busy
-                                    && (!self.editor.timeline().clips().is_empty()
-                                        || !self.editor.metadata().audio_items.is_empty()),
-                                theme::button("Save"),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            self.save(false);
+                    let dirty = self.dirty();
+                    let badge = self.editor.metadata().sources.first().map(|s| {
+                        let fps = s.rate.fps().round() as u32;
+                        if s.hdr() {
+                            format!("{}p{} HDR", s.height, fps)
+                        } else {
+                            format!("{}p{}", s.height, fps)
                         }
                     });
-                });
+                    let title_galley = ui.fonts(|f| {
+                        f.layout_no_wrap(
+                            project_name,
+                            FontId::new(13.5, egui::FontFamily::Name("ui-semibold".into())),
+                            if dirty { theme::TEXT } else { theme::SECONDARY },
+                        )
+                    });
+                    let badge_galley = badge.as_ref().map(|b| {
+                        ui.fonts(|f| {
+                            f.layout_no_wrap(
+                                b.clone(),
+                                FontId::proportional(11.0),
+                                theme::SECONDARY,
+                            )
+                        })
+                    });
+                    let dot_w = if dirty { 12.0 } else { 0.0 };
+                    let badge_w = badge_galley
+                        .as_ref()
+                        .map_or(0.0, |g| g.size().x + 14.0 + 8.0);
+                    let max_w = (right_edge - left_edge).max(1.0);
+                    let show_badge = title_galley.size().x + dot_w + badge_w <= max_w;
+                    let total_w =
+                        (title_galley.size().x + dot_w + if show_badge { badge_w } else { 0.0 })
+                            .min(max_w);
+                    let center_x = bar_rect
+                        .center()
+                        .x
+                        .clamp(left_edge + total_w * 0.5, right_edge - total_w * 0.5);
+                    let start_x = center_x - total_w * 0.5;
+                    let cy = bar_rect.center().y;
+                    let ppp = ui.pixels_per_point();
+                    let clip = Rect::from_min_max(
+                        Pos2::new(left_edge, bar_rect.top()),
+                        Pos2::new(right_edge, bar_rect.bottom()),
+                    );
+                    let painter = ui.painter().with_clip_rect(clip);
+                    let ink = if title_galley.mesh_bounds.is_positive() {
+                        title_galley.mesh_bounds
+                    } else {
+                        title_galley.rect
+                    };
+                    let tw = title_galley.size().x;
+                    painter.galley(
+                        Pos2::new(
+                            (start_x * ppp).round() / ppp,
+                            ((cy - ink.center().y) * ppp).round() / ppp,
+                        ),
+                        title_galley,
+                        if dirty { theme::TEXT } else { theme::SECONDARY },
+                    );
+                    let mut x = start_x + tw;
+                    if dirty {
+                        let dot_c = Pos2::new(x + 7.0, cy);
+                        painter.circle_filled(dot_c, 5.0, theme::ACCENT.gamma_multiply(0.24));
+                        painter.circle_filled(dot_c, 2.7, theme::ACCENT_SOFT);
+                        x += dot_w;
+                    }
+                    if show_badge && let Some(bg_galley) = badge_galley {
+                        let pill_rect = Rect::from_min_size(
+                            Pos2::new(x + 8.0, cy - 9.5),
+                            Vec2::new(bg_galley.size().x + 14.0, 19.0),
+                        );
+                        painter.rect(
+                            pill_rect,
+                            9.5,
+                            theme::SURFACE_SUBTLE,
+                            Stroke::new(1.0, theme::BORDER),
+                            egui::StrokeKind::Inside,
+                        );
+                        let b_ink = if bg_galley.mesh_bounds.is_positive() {
+                            bg_galley.mesh_bounds
+                        } else {
+                            bg_galley.rect
+                        };
+                        painter.galley(
+                            Pos2::new(
+                                ((pill_rect.center().x - b_ink.center().x) * ppp).round() / ppp,
+                                ((pill_rect.center().y - b_ink.center().y) * ppp).round() / ppp,
+                            ),
+                            bg_galley,
+                            theme::SECONDARY,
+                        );
+                    }
+                }
                 let bottom = ui.max_rect();
                 ui.painter().line_segment(
                     [
-                        Pos2::new(bottom.left() - 12.0, bottom.bottom() + 7.5),
-                        Pos2::new(bottom.right() + 12.0, bottom.bottom() + 7.5),
+                        Pos2::new(bottom.left() - 12.0, bottom.bottom() + 6.5),
+                        Pos2::new(bottom.right() + 12.0, bottom.bottom() + 6.5),
                     ],
                     Stroke::new(1.0, theme::BORDER),
                 );
@@ -1580,34 +1707,62 @@ impl EditorApp {
             .as_ref()
             .and_then(|p| p.status().audio_warning);
         if self.busy || self.exporting || !self.message.is_empty() || audio_warning.is_some() {
-            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-                theme::action_row(ui, |ui| {
-                    if self.busy {
-                        ui.spinner();
-                    }
-                    if !self.message.is_empty() {
-                        ui.label(&self.message);
-                    }
-                    if let Some(warning) = &audio_warning {
-                        ui.label(warning);
-                    }
-                    if self.busy
-                        && ui
-                            .add(theme::row_button("Cancel"))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                    {
-                        self.cancel.store(true, Ordering::Release);
-                    }
+            egui::TopBottomPanel::bottom("status")
+                .frame(theme::canvas_gutter(egui::Margin {
+                    left: 8,
+                    right: 8,
+                    top: 0,
+                    bottom: 6,
+                }))
+                .show(ctx, |ui| {
+                    let card =
+                        theme::studio_card_frame(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+                            theme::action_row(ui, |ui| {
+                                if self.busy {
+                                    ui.spinner();
+                                }
+                                if !self.message.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(&self.message)
+                                            .size(12.5)
+                                            .color(theme::TEXT),
+                                    );
+                                }
+                                if let Some(warning) = &audio_warning {
+                                    ui.label(
+                                        egui::RichText::new(warning)
+                                            .size(12.5)
+                                            .color(theme::SUGGEST_TEXT),
+                                    );
+                                }
+                                if self.busy
+                                    && theme::studio_button(
+                                        ui,
+                                        theme::ButtonTone::Soft,
+                                        None,
+                                        None,
+                                        "Cancel",
+                                        Vec2::new(64.0, 24.0),
+                                        24.0,
+                                    )
+                                    .clicked()
+                                {
+                                    self.cancel.store(true, Ordering::Release);
+                                }
+                            });
+                            if self.exporting {
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::ProgressBar::new(self.progress as f32).show_percentage(),
+                                );
+                            }
+                        });
+                    theme::paint_top_specular(ui.painter(), card.response.rect, 11.0);
                 });
-                if self.exporting {
-                    ui.add(egui::ProgressBar::new(self.progress as f32).show_percentage());
-                }
-            });
         }
     }
     fn more_options(&mut self, ui: &mut egui::Ui) {
-        let menu = theme::menu_button(ui, "…", |ui| {
+        let menu = theme::ghost_menu_button(ui, "", Some(icons::Icon::More), |ui| {
             let cache = ui.add_enabled(!self.busy && self.tools.is_some(), egui::Button::new("Clear generated cache"))
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Remove temporary thumbnails and waveforms to free disk space. Recordings and projects stay untouched.");
@@ -1635,94 +1790,518 @@ impl EditorApp {
         self.controls.insert("more-options", menu.rect);
     }
     fn library(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("recordings-graphite").frame(theme::panel_bordered(theme::PANEL)).resizable(true).default_width(280.0).width_range(250.0..=360.0).show(ctx,|ui| {
-            if self.busy && !self.exporting{ui.disable();}
-            for key in ["recording-search", "add-selected", "add-all", "first-recording"] { self.controls.remove(key); }
-            ui.horizontal(|ui| {
-                ui.heading("Recordings");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(!self.busy && self.tools.is_some(), theme::button("+ Import").frame(true).stroke(Stroke::new(1.0,theme::BORDER_STRONG))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-                        && let Ok(paths) = platform_windows::choose_files(self.owner,false,false) { self.import(paths); }
+        for key in [
+            "recording-search",
+            "add-selected",
+            "add-all",
+            "first-recording",
+        ] {
+            self.controls.remove(key);
+        }
+        if self.left_collapsed {
+            egui::SidePanel::left("recordings-collapsed")
+                .frame(theme::canvas_gutter(egui::Margin {
+                    left: 8,
+                    right: 0,
+                    top: 8,
+                    bottom: 8,
+                }))
+                .resizable(false)
+                .exact_width(54.0)
+                .show(ctx, |ui| {
+                    let card =
+                        theme::studio_card_frame(egui::Margin::symmetric(6, 10)).show(ui, |ui| {
+                            ui.set_min_height(ui.available_height());
+                            ui.vertical_centered(|ui| {
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                let count = self.editor.metadata().sources.len();
+                                let expand = theme::icon_button(
+                                    ui,
+                                    icons::Icon::Film,
+                                    "Show clips sidebar",
+                                    theme::ButtonTone::Soft,
+                                    32.0,
+                                );
+                                if count > 0 {
+                                    let badge = Pos2::new(
+                                        expand.rect.right() - 2.0,
+                                        expand.rect.top() + 3.0,
+                                    );
+                                    ui.painter().circle_filled(badge, 7.0, theme::ACCENT);
+                                    ui.painter().text(
+                                        badge,
+                                        Align2::CENTER_CENTER,
+                                        count.to_string(),
+                                        FontId::proportional(9.5),
+                                        Color32::WHITE,
+                                    );
+                                }
+                                if expand.clicked() {
+                                    self.left_collapsed = false;
+                                }
+                                if ui
+                                    .add_enabled_ui(!self.busy && self.tools.is_some(), |ui| {
+                                        theme::icon_button(
+                                            ui,
+                                            icons::Icon::Plus,
+                                            "Import recordings",
+                                            theme::ButtonTone::Ghost,
+                                            32.0,
+                                        )
+                                    })
+                                    .inner
+                                    .clicked()
+                                    && let Ok(paths) =
+                                        platform_windows::choose_files(self.owner, false, false)
+                                {
+                                    self.import(paths);
+                                }
+                            });
+                        });
+                    theme::paint_top_specular(ui.painter(), card.response.rect, 11.0);
                 });
-            });
-            if self.editor.metadata().sources.is_empty() { return; }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let clear = !self.search.is_empty();
-                let width = (ui.available_width()-if clear {42.0}else{0.0}).max(1.0);
-                let response=ui.add_sized(Vec2::new(width,30.0),egui::TextEdit::singleline(&mut self.search).id(egui::Id::new("recording-search-input")).hint_text("Search recordings").desired_width(width));
-                self.controls.insert("recording-search",response.rect);
-                if response.has_focus() && ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)){self.search.clear();response.surrender_focus();}
-                if clear && ui.add(theme::button("×")).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Clear search").clicked(){self.search.clear();}
-            });
-            let search = self.search.to_lowercase();
-            let source_count = self.editor.metadata().sources.len();
-            let visible_ids: Vec<SourceId> = self
-                .editor
-                .metadata()
-                .sources
-                .iter()
-                .filter(|s| s.name().to_lowercase().contains(&search))
-                .map(|s| s.id)
-                .collect();
-            let first_source_id = self.editor.metadata().sources.first().map(|s| s.id);
-            let mut add_ids: Option<Vec<SourceId>> = None;
-            let mut remove_id: Option<SourceId> = None;
-            ui.horizontal(|ui|{
-                let response=ui.add_enabled(!self.busy && visible_ids.iter().any(|id|Some(*id)==self.library_selected),theme::button("Add to timeline")).on_hover_cursor(egui::CursorIcon::PointingHand);self.controls.insert("add-selected",response.rect);if response.clicked() && let Some(id)=self.library_selected{add_ids=Some(vec![id]);}
-                if source_count>1{let response=ui.add_enabled(!self.busy,theme::button("Add all")).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Adds the complete library, including hidden search results, as one undoable edit");self.controls.insert("add-all",response.rect);if response.clicked(){add_ids=Some(self.editor.metadata().sources.iter().map(|s|s.id).collect());}}
-            });
-            if !search.is_empty(){ui.label(egui::RichText::new(format!("{} of {} recordings",visible_ids.len(),source_count)).small().color(theme::SECONDARY));}
-            theme::hairline(ui);
-            egui::ScrollArea::vertical().show_rows(ui,80.0,visible_ids.len().max(1),|ui,rows| {
-                if visible_ids.is_empty(){ui.label(egui::RichText::new("No recordings match your search.").color(theme::SECONDARY));}
-                for &source_id in visible_ids.iter().skip(rows.start).take(rows.end-rows.start) {
-                    let Some(source) = self.editor.metadata().sources.iter().find(|s|s.id==source_id) else { continue; };
-                    let name = source.name();
-                    let details=format!("{} · {} × {} · {}",time(source.duration),source.width,source.height,if source.hdr(){"HDR"}else{"SDR"});
-                    let summary=if source.hdr(){format!("{} · HDR",time(source.duration))}else{time(source.duration)};
-                    let path_str = source.path.clone();
-                    let (rect,response)=ui.push_id(("recording",source_id.0),|ui|ui.allocate_exact_size(Vec2::new(ui.available_width(),78.0),Sense::click_and_drag())).inner;
-                    if first_source_id==Some(source_id){self.controls.insert("first-recording",rect);}
-                    let selected=self.library_selected==Some(source_id);
-                    response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel,ui.is_enabled(),selected,format!("{name}, {details}")));
-                    ui.painter().rect(
-                        rect,
-                        6.0,
-                        if selected{theme::SELECTED}else if response.hovered(){theme::HOVER}else{theme::SURFACE_SUBTLE},
-                        Stroke::new(1.0, if selected{theme::ACCENT.gamma_multiply(0.85)}else if response.hovered(){theme::BORDER_STRONG}else{theme::BORDER}),
-                        egui::StrokeKind::Inside,
-                    );
-                    let thumbnail=Rect::from_min_size(rect.min+Vec2::new(8.0,12.0),Vec2::new(96.0,54.0));
-                    ui.painter().rect_filled(thumbnail, 4.0, theme::CANVAS);
-                    if let Some(texture)=self.thumbnails.get(&source_id){ui.painter().image(texture.id(),thumbnail,Rect::from_min_max(Pos2::ZERO,Pos2::new(1.0,1.0)),Color32::WHITE);}
-                    ui.painter().rect_stroke(thumbnail, 4.0, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
-                    let text=Rect::from_min_max(Pos2::new(thumbnail.right()+10.0,rect.top()+9.0),rect.max-Vec2::splat(8.0));
-                    let painter=ui.painter().with_clip_rect(text);
-                    let mut title=egui::text::LayoutJob::simple(name,FontId::proportional(13.5),theme::TEXT,text.width());
-                    title.wrap.max_rows=2;
-                    let title=ui.fonts(|fonts|fonts.layout_job(title));
-                    painter.galley(text.min,title,theme::TEXT);
-                    painter.text(Pos2::new(text.left(),rect.bottom()-22.0),Align2::LEFT_TOP,summary,FontId::monospace(11.5),theme::SECONDARY);
-                    let response=response.on_hover_text(format!("{path_str}\n{details}"));
-                    response.dnd_set_drag_payload(source_id);
-                    if response.clicked() { self.library_selected=Some(source_id);self.library_preview=true;self.selected_audio=None;self.playing=false;self.seek(0.0); }
-                    if response.double_clicked() { add_ids=Some(vec![source_id]); }
-                    response.context_menu(|ui| {
-                        if ui.button("Add to timeline").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { add_ids=Some(vec![source_id]);ui.close(); }
-                        if ui.button("Remove from project").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Removes this recording and its timeline sections; the original file stays unchanged").clicked(){
-                            remove_id=Some(source_id);
-                            ui.close();
+            return;
+        }
+        egui::SidePanel::left("recordings-graphite")
+            .frame(theme::canvas_gutter(egui::Margin {
+                left: 8,
+                right: 0,
+                top: 8,
+                bottom: 8,
+            }))
+            .resizable(true)
+            .default_width(254.0)
+            .width_range(228.0..=340.0)
+            .show(ctx, |ui| {
+                let card = theme::studio_card_frame(egui::Margin::same(11)).show(ui, |ui| {
+                    ui.set_min_height(ui.available_height());
+                    if self.busy && !self.exporting {
+                        ui.disable();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Clips")
+                                .font(FontId::new(
+                                    14.5,
+                                    egui::FontFamily::Name("ui-semibold".into()),
+                                ))
+                                .color(theme::TEXT),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled_ui(!self.busy && self.tools.is_some(), |ui| {
+                                    theme::studio_button(
+                                        ui,
+                                        theme::ButtonTone::Soft,
+                                        Some(icons::Icon::Plus),
+                                        None,
+                                        "Import",
+                                        Vec2::new(74.0, 26.0),
+                                        26.0,
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                                && let Ok(paths) =
+                                    platform_windows::choose_files(self.owner, false, false)
+                            {
+                                self.import(paths);
+                            }
+                        });
+                    });
+                    if self.editor.metadata().sources.is_empty() {
+                        ui.add_space(16.0);
+                        egui::Frame::new()
+                            .fill(theme::RAIL)
+                            .stroke(Stroke::new(1.0, theme::BORDER))
+                            .corner_radius(egui::CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(14, 22))
+                            .show(ui, |ui| {
+                                ui.vertical_centered(|ui| {
+                                    let (r, _) =
+                                        ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                                    icons::paint(
+                                        ui.painter(),
+                                        r.center(),
+                                        22.0,
+                                        icons::Icon::Film,
+                                        theme::MUTED,
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        egui::RichText::new("No clips yet")
+                                            .size(13.0)
+                                            .color(theme::TEXT),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Drop video files here or click Import.",
+                                        )
+                                        .size(11.8)
+                                        .color(theme::MUTED),
+                                    );
+                                });
+                            });
+                        return;
+                    }
+                    ui.add_space(8.0);
+                    // Recessed borderless search bar with magnifier vector icon.
+                    egui::Frame::new()
+                        .fill(theme::RAIL)
+                        .stroke(Stroke::new(1.0, theme::BORDER))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (ico_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                icons::paint(
+                                    ui.painter(),
+                                    ico_r.center(),
+                                    12.5,
+                                    icons::Icon::Search,
+                                    theme::MUTED,
+                                );
+                                let clear = !self.search.is_empty();
+                                let width = (ui.available_width()
+                                    - if clear { 24.0 } else { 0.0 })
+                                .max(1.0);
+                                let response = ui.add_sized(
+                                    Vec2::new(width, 22.0),
+                                    egui::TextEdit::singleline(&mut self.search)
+                                        .id(egui::Id::new("recording-search-input"))
+                                        .frame(false)
+                                        .hint_text("Search clips…")
+                                        .desired_width(width),
+                                );
+                                self.controls.insert("recording-search", response.rect);
+                                if response.has_focus()
+                                    && ui.input_mut(|i| {
+                                        i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                    })
+                                {
+                                    self.search.clear();
+                                    response.surrender_focus();
+                                }
+                                if clear
+                                    && theme::icon_button(
+                                        ui,
+                                        icons::Icon::Close,
+                                        "Clear search",
+                                        theme::ButtonTone::Ghost,
+                                        20.0,
+                                    )
+                                    .clicked()
+                                {
+                                    self.search.clear();
+                                }
+                            });
+                        });
+
+                    let search = self.search.to_lowercase();
+                    let source_count = self.editor.metadata().sources.len();
+                    let visible_ids: Vec<SourceId> = self
+                        .editor
+                        .metadata()
+                        .sources
+                        .iter()
+                        .filter(|s| s.name().to_lowercase().contains(&search))
+                        .map(|s| s.id)
+                        .collect();
+                    let first_source_id = self.editor.metadata().sources.first().map(|s| s.id);
+                    let mut add_ids: Option<Vec<SourceId>> = None;
+                    let mut remove_id: Option<SourceId> = None;
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let can_add = !self.busy
+                            && visible_ids
+                                .iter()
+                                .any(|id| Some(*id) == self.library_selected);
+                        let add_btn = ui
+                            .add_enabled_ui(can_add, |ui| {
+                                theme::studio_button(
+                                    ui,
+                                    theme::ButtonTone::Ghost,
+                                    Some(icons::Icon::Plus),
+                                    None,
+                                    "Add to timeline",
+                                    Vec2::new(112.0, 24.0),
+                                    24.0,
+                                )
+                            })
+                            .inner;
+                        self.controls.insert("add-selected", add_btn.rect);
+                        if add_btn.clicked()
+                            && let Some(id) = self.library_selected
+                        {
+                            add_ids = Some(vec![id]);
+                        }
+                        if source_count > 1 {
+                            let all_btn = ui
+                                .add_enabled_ui(!self.busy, |ui| {
+                                    theme::studio_button(
+                                        ui,
+                                        theme::ButtonTone::Ghost,
+                                        None,
+                                        None,
+                                        "Add all",
+                                        Vec2::new(58.0, 24.0),
+                                        24.0,
+                                    )
+                                })
+                                .inner
+                                .on_hover_text("Adds the complete library, including hidden search results, as one undoable edit");
+                            self.controls.insert("add-all", all_btn.rect);
+                            if all_btn.clicked() {
+                                add_ids = Some(
+                                    self.editor.metadata().sources.iter().map(|s| s.id).collect(),
+                                );
+                            }
                         }
                     });
-                }
+                    if !search.is_empty() {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} of {} clips",
+                                visible_ids.len(),
+                                source_count
+                            ))
+                            .small()
+                            .color(theme::SECONDARY),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical().show_rows(
+                        ui,
+                        152.0,
+                        visible_ids.len().max(1),
+                        |ui, rows| {
+                            if visible_ids.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("No clips match your search.")
+                                        .color(theme::SECONDARY),
+                                );
+                            }
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            for &source_id in visible_ids
+                                .iter()
+                                .skip(rows.start)
+                                .take(rows.end - rows.start)
+                            {
+                                let Some(source) = self
+                                    .editor
+                                    .metadata()
+                                    .sources
+                                    .iter()
+                                    .find(|s| s.id == source_id)
+                                else {
+                                    continue;
+                                };
+                                let name = source.name();
+                                let fps = source.rate.fps().round() as u32;
+                                let details = format!(
+                                    "{} · {} × {} · {}fps · {}",
+                                    time(source.duration),
+                                    source.width,
+                                    source.height,
+                                    fps,
+                                    if source.hdr() { "HDR" } else { "SDR" }
+                                );
+                                let meta_line = if source.hdr() {
+                                    format!("{}p{} · HDR", source.height, fps)
+                                } else {
+                                    format!("{}p{} · SDR", source.height, fps)
+                                };
+                                let dur_str = time(source.duration);
+                                let path_str = source.path.clone();
+                                let card_w = ui.available_width();
+                                let thumb_h = ((card_w - 14.0) * 9.0 / 16.0).clamp(72.0, 128.0);
+                                let card_h = thumb_h + 52.0;
+                                let (rect, response) = ui
+                                    .push_id(("recording", source_id.0), |ui| {
+                                        ui.allocate_exact_size(
+                                            Vec2::new(card_w, card_h),
+                                            Sense::click_and_drag(),
+                                        )
+                                    })
+                                    .inner;
+                                if first_source_id == Some(source_id) {
+                                    self.controls.insert("first-recording", rect);
+                                }
+                                let selected = self.library_selected == Some(source_id);
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::WidgetType::SelectableLabel,
+                                        ui.is_enabled(),
+                                        selected,
+                                        format!("{name}, {details}"),
+                                    )
+                                });
+                                let hover_t = ui.ctx().animate_bool_with_time(
+                                    response.id.with("clip-h"),
+                                    response.hovered(),
+                                    0.12,
+                                );
+                                let painter = ui.painter();
+                                let bg = if selected {
+                                    theme::lerp_color(theme::SURFACE, theme::HOVER, hover_t * 0.4)
+                                } else {
+                                    theme::lerp_color(theme::SURFACE_SUBTLE, theme::HOVER, hover_t * 0.7)
+                                };
+                                let border = if selected {
+                                    theme::BORDER_STRONG
+                                } else {
+                                    theme::lerp_color(theme::BORDER, theme::BORDER_STRONG, hover_t)
+                                };
+                                painter.rect(
+                                    rect,
+                                    9.0,
+                                    bg,
+                                    Stroke::new(1.0, border),
+                                    egui::StrokeKind::Inside,
+                                );
+                                if selected {
+                                    // Crisp left-edge cobalt indicator bar (Concept D signature).
+                                    let bar = Rect::from_min_max(
+                                        Pos2::new(rect.left() + 1.0, rect.top() + 8.0),
+                                        Pos2::new(rect.left() + 3.5, rect.bottom() - 8.0),
+                                    );
+                                    painter.rect_filled(bar, 2.0, theme::ACCENT);
+                                }
+                                let thumbnail = Rect::from_min_size(
+                                    rect.min + Vec2::new(7.0, 7.0),
+                                    Vec2::new((card_w - 14.0).max(16.0), thumb_h),
+                                );
+                                painter.rect_filled(thumbnail, 6.0, Color32::BLACK);
+                                if let Some(texture) = self.thumbnails.get(&source_id) {
+                                    painter.image(
+                                        texture.id(),
+                                        thumbnail,
+                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                }
+                                painter.rect_stroke(
+                                    thumbnail,
+                                    6.0,
+                                    Stroke::new(1.0, theme::BORDER),
+                                    egui::StrokeKind::Inside,
+                                );
+                                // Bottom-right dark duration badge overlaid on thumbnail.
+                                let dur_galley = ui.fonts(|f| {
+                                    f.layout_no_wrap(
+                                        dur_str,
+                                        FontId::monospace(10.5),
+                                        Color32::WHITE,
+                                    )
+                                });
+                                let dur_rect = Rect::from_min_size(
+                                    Pos2::new(
+                                        thumbnail.right() - dur_galley.size().x - 12.0,
+                                        thumbnail.bottom() - 20.0,
+                                    ),
+                                    Vec2::new(dur_galley.size().x + 8.0, 16.0),
+                                );
+                                painter.rect_filled(
+                                    dur_rect,
+                                    4.0,
+                                    Color32::from_black_alpha(205),
+                                );
+                                painter.galley(
+                                    Pos2::new(
+                                        dur_rect.left() + 4.0,
+                                        dur_rect.center().y - dur_galley.rect.center().y,
+                                    ),
+                                    dur_galley,
+                                    Color32::WHITE,
+                                );
+                                // Title + subtle metadata below thumbnail.
+                                let text_rect = Rect::from_min_max(
+                                    Pos2::new(rect.left() + 9.0, thumbnail.bottom() + 6.0),
+                                    Pos2::new(rect.right() - 8.0, rect.bottom() - 5.0),
+                                );
+                                let tp = painter.with_clip_rect(text_rect);
+                                let title_galley = ui.fonts(|f| {
+                                    f.layout_no_wrap(
+                                        name,
+                                        FontId::new(
+                                            12.5,
+                                            egui::FontFamily::Name("ui-semibold".into()),
+                                        ),
+                                        theme::TEXT,
+                                    )
+                                });
+                                tp.galley(text_rect.min, title_galley, theme::TEXT);
+                                tp.text(
+                                    Pos2::new(text_rect.left(), text_rect.top() + 17.0),
+                                    Align2::LEFT_TOP,
+                                    meta_line,
+                                    FontId::proportional(11.0),
+                                    theme::MUTED,
+                                );
+                                let response = response
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(format!("{path_str}\n{details}"));
+                                response.dnd_set_drag_payload(source_id);
+                                if response.clicked() {
+                                    self.library_selected = Some(source_id);
+                                    self.library_preview = true;
+                                    self.selected_audio = None;
+                                    self.playing = false;
+                                    self.seek(0.0);
+                                }
+                                if response.double_clicked() {
+                                    add_ids = Some(vec![source_id]);
+                                }
+                                response.context_menu(|ui| {
+                                    if ui
+                                        .button("Add to timeline")
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        add_ids = Some(vec![source_id]);
+                                        ui.close();
+                                    }
+                                    if ui
+                                        .button("Remove from project")
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text("Removes this recording and its timeline sections; the original file stays unchanged")
+                                        .clicked()
+                                    {
+                                        remove_id = Some(source_id);
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        },
+                    );
+                    if let Some(ids) = add_ids {
+                        self.add(ids);
+                    }
+                    if let Some(id) = remove_id {
+                        self.editor.metadata_mut().view = self.current_view();
+                        match remove_source(&mut self.editor, id) {
+                            Ok(()) => {
+                                self.playing = false;
+                                self.stepping = None;
+                                self.selected = None;
+                                self.library_selected = None;
+                                self.library_preview = false;
+                                self.playhead = 0.0;
+                                self.highlight.clear();
+                                self.sync_selection();
+                                self.update_dirty();
+                                self.request_key.clear();
+                            }
+                            Err(error) => self.fail(error),
+                        }
+                    }
+                });
+                theme::paint_top_specular(ui.painter(), card.response.rect, 11.0);
             });
-            if let Some(ids) = add_ids { self.add(ids); }
-            if let Some(id) = remove_id {
-                self.editor.metadata_mut().view=self.current_view();
-                match remove_source(&mut self.editor,id){Ok(())=>{self.playing=false;self.stepping=None;self.selected=None;self.library_selected=None;self.library_preview=false;self.playhead=0.0;self.highlight.clear();self.sync_selection();self.update_dirty();self.request_key.clear();},Err(error)=>self.fail(error)}
-            }
-        });
     }
     fn timeline_ui(&mut self, ctx: &egui::Context) {
         self.controls.remove("drop-preview");
@@ -1737,707 +2316,934 @@ impl EditorApp {
         }
         self.timeline_focus = None;
         egui::TopBottomPanel::bottom("timeline")
-            .frame(theme::panel_bordered(theme::PANEL))
+            .frame(theme::canvas_gutter(egui::Margin {
+                left: 8,
+                right: 8,
+                top: 0,
+                bottom: 8,
+            }))
             .resizable(true)
-            .default_height(226.0)
+            .default_height(238.0)
             .height_range(
                 if !self.editor.metadata().audio_items.is_empty() && self.has_linked_audio_lane() {
-                    264.0
+                    276.0
                 } else {
-                    224.0
+                    234.0
                 }..=450.0,
             )
             .show(ctx, |ui| {
-                if self.busy && !self.exporting {
-                    ui.disable();
-                }
-                theme::action_row(ui, |ui| {
-                    ui.heading("Timeline");
-                    if self.timeline().clips().is_empty()
-                        && !self.editor.can_undo()
-                        && !self.editor.can_redo()
-                    {
-                        return;
-                    }
-                    ui.separator();
-                    let undo = ui
-                        .add_enabled(self.editor.can_undo(), theme::row_button("Undo"))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    self.controls.insert("undo", undo.rect);
-                    if undo.clicked() {
-                        self.history(false);
-                        self.request_key.clear();
-                    }
-                    if ui
-                        .add_enabled(self.editor.can_redo(), theme::row_button("Redo"))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.history(true);
-                        self.request_key.clear();
-                    }
-                    if ui
-                        .add_enabled(self.can_split(), theme::row_button("Split"))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Split at the playhead (S / Ctrl+B)")
-                        .clicked()
-                    {
-                        self.split();
-                    }
-                    if ui
-                        .add_enabled(
-                            (self.selected_audio.is_some() || self.selected.is_some())
-                                && !self.library_preview,
-                            theme::row_button("Delete"),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                        && let Some(clip) = self.selected_audio.or(self.selected)
-                    {
-                        self.apply(Command::Delete { clip });
-                        self.selected = None;
-                    }
-                    self.highlight_toolbar_controls(ui);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let fit_button = ui
-                            .add(theme::row_button("Fit"))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        self.controls.insert("timeline-fit", fit_button.rect);
-                        if fit_button.clicked() {
-                            self.fit_timeline = true;
+                let card =
+                    theme::studio_card_frame(egui::Margin::symmetric(11, 9)).show(ui, |ui| {
+                        ui.set_min_height(ui.available_height());
+                        if self.busy && !self.exporting {
+                            ui.disable();
                         }
-                        let minimum_zoom = timeline_fit_zoom(
-                            ui.available_width(),
-                            self.editor.metadata().duration(self.timeline()),
-                        )
-                        .min(0.05);
-                        let mut zoom_val = f64::from(self.zoom);
-                        theme::slim_slider(
-                            ui,
-                            &mut zoom_val,
-                            f64::from(minimum_zoom),
-                            500.0,
-                            true,
-                            96.0,
-                            "Zoom",
-                        );
-                        self.zoom = zoom_val as f32;
-                        ui.label(egui::RichText::new("Zoom").small().color(theme::SECONDARY));
-                    });
-                });
-                let fit = std::mem::take(&mut self.fit_timeline);
-                if fit {
-                    self.zoom = timeline_fit_zoom(
-                        ui.available_width(),
-                        self.editor.metadata().duration(self.timeline()),
-                    );
-                }
-                let zoom = self.zoom;
-                let dragged_duration = egui::DragAndDrop::payload::<SourceId>(ctx)
-                    .and_then(|id| {
-                        self.editor
-                            .metadata()
-                            .sources
-                            .iter()
-                            .find(|s| s.id == *id)
-                            .map(|s| s.duration)
-                    })
-                    .unwrap_or(0.0);
-                let duration =
-                    (self.editor.metadata().duration(self.timeline()) + dragged_duration).max(5.0);
-                let width = (duration as f32 * zoom + 100.0).max(ui.available_width());
-                let height = (ui.available_height() - 8.0).max(150.0);
-                if fit {
-                    // Reset pan and momentum, not just zoom, after fitting.
-                    egui::scroll_area::State::default()
-                        .store(ctx, ui.make_persistent_id(egui::Id::new("timeline-scroll")));
-                }
-                egui::ScrollArea::horizontal()
-                    .id_salt("timeline-scroll")
-                    .show(ui, |ui| {
-                        let (rect, response) = ui
-                            .allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
-                        let painter = ui.painter_at(rect);
-                        painter.rect(
-                            rect,
-                            6.0,
-                            theme::CANVAS,
-                            Stroke::new(1.0, theme::BORDER),
-                            egui::StrokeKind::Inside,
-                        );
-                        let origin = rect.left() + 65.0;
-                        let second_step = timeline_tick_step(zoom);
-                        let visible = painter.clip_rect();
-                        self.timeline_drop = Some((rect.intersect(visible), origin, zoom));
-                        let first = ((visible.left() - origin).max(0.0) / zoom / second_step)
-                            .floor() as u32;
-                        let last = ((visible.right() - origin).max(0.0) / zoom / second_step).ceil()
-                            as u32;
-                        let show_tracks = !self.timeline().clips().is_empty()
-                            || !self.editor.metadata().audio_items.is_empty()
-                            || egui::DragAndDrop::payload::<SourceId>(ctx).is_some()
-                            || ui.input(|i| !i.raw.hovered_files.is_empty());
-                        if show_tracks {
-                            // Shaded ruler header strip + left track-header rail.
-                            let ruler_bg = Rect::from_min_max(
-                                rect.min,
-                                Pos2::new(rect.right(), rect.top() + 24.0),
-                            );
-                            painter.rect_filled(ruler_bg, 0.0, theme::RAIL);
-                            painter.line_segment(
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if self.timeline().clips().is_empty()
+                                && !self.editor.can_undo()
+                                && !self.editor.can_redo()
+                            {
+                                ui.label(
+                                    egui::RichText::new("Timeline")
+                                        .font(FontId::new(
+                                            14.0,
+                                            egui::FontFamily::Name("ui-semibold".into()),
+                                        ))
+                                        .color(theme::SECONDARY),
+                                );
+                                return;
+                            }
+                            let undo = ui
+                                .add_enabled_ui(self.editor.can_undo(), |ui| {
+                                    theme::icon_button(
+                                        ui,
+                                        icons::Icon::Undo,
+                                        "Undo (Ctrl+Z)",
+                                        theme::ButtonTone::Ghost,
+                                        27.0,
+                                    )
+                                })
+                                .inner;
+                            self.controls.insert("undo", undo.rect);
+                            if undo.clicked() {
+                                self.history(false);
+                                self.request_key.clear();
+                            }
+                            if ui
+                                .add_enabled_ui(self.editor.can_redo(), |ui| {
+                                    theme::icon_button(
+                                        ui,
+                                        icons::Icon::Redo,
+                                        "Redo (Ctrl+Y)",
+                                        theme::ButtonTone::Ghost,
+                                        27.0,
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                self.history(true);
+                                self.request_key.clear();
+                            }
+                            let (sep, _) =
+                                ui.allocate_exact_size(Vec2::new(7.0, 16.0), Sense::hover());
+                            ui.painter().line_segment(
                                 [
-                                    Pos2::new(rect.left(), rect.top() + 24.0),
-                                    Pos2::new(rect.right(), rect.top() + 24.0),
+                                    Pos2::new(sep.center().x, sep.top()),
+                                    Pos2::new(sep.center().x, sep.bottom()),
                                 ],
                                 Stroke::new(1.0, theme::BORDER),
                             );
-                            let rail_bg = Rect::from_min_max(
-                                Pos2::new(rect.left(), rect.top() + 24.0),
-                                Pos2::new(origin - 1.0, rect.bottom()),
+                            if ui
+                                .add_enabled_ui(self.can_split(), |ui| {
+                                    theme::studio_button(
+                                        ui,
+                                        theme::ButtonTone::Ghost,
+                                        Some(icons::Icon::Scissors),
+                                        None,
+                                        "Split",
+                                        Vec2::new(62.0, 27.0),
+                                        27.0,
+                                    )
+                                })
+                                .inner
+                                .on_hover_text("Split at the playhead (S / Ctrl+B)")
+                                .clicked()
+                            {
+                                self.split();
+                            }
+                            if ui
+                                .add_enabled_ui(
+                                    (self.selected_audio.is_some() || self.selected.is_some())
+                                        && !self.library_preview,
+                                    |ui| {
+                                        theme::studio_button(
+                                            ui,
+                                            theme::ButtonTone::Ghost,
+                                            Some(icons::Icon::Trash),
+                                            None,
+                                            "Delete",
+                                            Vec2::new(68.0, 27.0),
+                                            27.0,
+                                        )
+                                    },
+                                )
+                                .inner
+                                .clicked()
+                                && let Some(clip) = self.selected_audio.or(self.selected)
+                            {
+                                self.apply(Command::Delete { clip });
+                                self.selected = None;
+                            }
+                            self.highlight_toolbar_controls(ui);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let fit_button = theme::studio_button(
+                                        ui,
+                                        theme::ButtonTone::Soft,
+                                        None,
+                                        None,
+                                        "Fit",
+                                        Vec2::new(40.0, 25.0),
+                                        25.0,
+                                    );
+                                    self.controls.insert("timeline-fit", fit_button.rect);
+                                    if fit_button.clicked() {
+                                        self.fit_timeline = true;
+                                    }
+                                    let minimum_zoom = timeline_fit_zoom(
+                                        ui.available_width(),
+                                        self.editor.metadata().duration(self.timeline()),
+                                    )
+                                    .min(0.05);
+                                    if theme::icon_button(
+                                        ui,
+                                        icons::Icon::ZoomIn,
+                                        "Zoom in",
+                                        theme::ButtonTone::Ghost,
+                                        24.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.zoom = (self.zoom * 1.25).min(500.0);
+                                    }
+                                    let mut zoom_val = f64::from(self.zoom);
+                                    theme::slim_slider(
+                                        ui,
+                                        &mut zoom_val,
+                                        f64::from(minimum_zoom),
+                                        500.0,
+                                        true,
+                                        88.0,
+                                        "Zoom",
+                                    );
+                                    self.zoom = zoom_val as f32;
+                                    if theme::icon_button(
+                                        ui,
+                                        icons::Icon::ZoomOut,
+                                        "Zoom out",
+                                        theme::ButtonTone::Ghost,
+                                        24.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.zoom = (self.zoom / 1.25).max(minimum_zoom);
+                                    }
+                                },
                             );
-                            painter.rect_filled(rail_bg, 0.0, theme::RAIL);
-                            painter.line_segment(
-                                [
-                                    Pos2::new(origin - 1.0, rect.top()),
-                                    Pos2::new(origin - 1.0, rect.bottom()),
-                                ],
-                                Stroke::new(1.0, theme::BORDER),
+                        });
+                        ui.add_space(6.0);
+                        let fit = std::mem::take(&mut self.fit_timeline);
+                        if fit {
+                            self.zoom = timeline_fit_zoom(
+                                ui.available_width(),
+                                self.editor.metadata().duration(self.timeline()),
                             );
-                            for n in first..=last {
-                                let seconds = n as f32 * second_step;
-                                let x = origin + seconds * zoom;
-                                painter.line_segment(
-                                    [
-                                        Pos2::new(x, rect.top() + 14.0),
-                                        Pos2::new(x, rect.top() + 24.0),
-                                    ],
-                                    Stroke::new(1.0, theme::BORDER_STRONG),
+                        }
+                        let zoom = self.zoom;
+                        let dragged_duration = egui::DragAndDrop::payload::<SourceId>(ctx)
+                            .and_then(|id| {
+                                self.editor
+                                    .metadata()
+                                    .sources
+                                    .iter()
+                                    .find(|s| s.id == *id)
+                                    .map(|s| s.duration)
+                            })
+                            .unwrap_or(0.0);
+                        let duration = (self.editor.metadata().duration(self.timeline())
+                            + dragged_duration)
+                            .max(5.0);
+                        let width = (duration as f32 * zoom + 100.0).max(ui.available_width());
+                        let height = (ui.available_height() - 2.0).max(146.0);
+                        if fit {
+                            // Reset pan and momentum, not just zoom, after fitting.
+                            egui::scroll_area::State::default().store(
+                                ctx,
+                                ui.make_persistent_id(egui::Id::new("timeline-scroll")),
+                            );
+                        }
+                        egui::ScrollArea::horizontal()
+                            .id_salt("timeline-scroll")
+                            .show(ui, |ui| {
+                                let (rect, response) = ui.allocate_exact_size(
+                                    Vec2::new(width, height),
+                                    Sense::click_and_drag(),
                                 );
-                                painter.line_segment(
-                                    [Pos2::new(x, rect.top() + 25.0), Pos2::new(x, rect.bottom())],
-                                    Stroke::new(1.0, Color32::from_gray(26)),
+                                let painter = ui.painter_at(rect);
+                                painter.rect(
+                                    rect,
+                                    8.0,
+                                    theme::RAIL,
+                                    Stroke::new(1.0, theme::BORDER),
+                                    egui::StrokeKind::Inside,
                                 );
-                                // Subtle half-step tick in the ruler when wide enough.
-                                let mid_x = x + (second_step * 0.5) * zoom;
-                                if second_step * zoom >= 64.0 && mid_x < rect.right() {
+                                let origin = rect.left() + 65.0;
+                                let second_step = timeline_tick_step(zoom);
+                                let visible = painter.clip_rect();
+                                self.timeline_drop = Some((rect.intersect(visible), origin, zoom));
+                                let first =
+                                    ((visible.left() - origin).max(0.0) / zoom / second_step)
+                                        .floor() as u32;
+                                let last =
+                                    ((visible.right() - origin).max(0.0) / zoom / second_step)
+                                        .ceil() as u32;
+                                let show_tracks = !self.timeline().clips().is_empty()
+                                    || !self.editor.metadata().audio_items.is_empty()
+                                    || egui::DragAndDrop::payload::<SourceId>(ctx).is_some()
+                                    || ui.input(|i| !i.raw.hovered_files.is_empty());
+                                if show_tracks {
+                                    let ruler_bg = Rect::from_min_max(
+                                        rect.min,
+                                        Pos2::new(rect.right(), rect.top() + 26.0),
+                                    );
+                                    painter.rect_filled(
+                                        ruler_bg,
+                                        egui::CornerRadius {
+                                            nw: 8,
+                                            ne: 8,
+                                            sw: 0,
+                                            se: 0,
+                                        },
+                                        theme::SURFACE_SUBTLE,
+                                    );
                                     painter.line_segment(
                                         [
-                                            Pos2::new(mid_x, rect.top() + 19.0),
-                                            Pos2::new(mid_x, rect.top() + 24.0),
+                                            Pos2::new(rect.left(), rect.top() + 26.0),
+                                            Pos2::new(rect.right(), rect.top() + 26.0),
                                         ],
                                         Stroke::new(1.0, theme::BORDER),
                                     );
-                                }
-                                painter.text(
-                                    Pos2::new(x + 5.0, rect.top() + 11.0),
-                                    Align2::LEFT_CENTER,
-                                    time(f64::from(seconds)),
-                                    FontId::monospace(11.0),
-                                    theme::SECONDARY,
-                                );
-                            }
-                            painter.text(
-                                Pos2::new(rect.left() + 10.0, rect.top() + 53.0),
-                                Align2::LEFT_CENTER,
-                                "VIDEO",
-                                FontId::proportional(11.0),
-                                theme::MUTED,
-                            );
-                            painter.text(
-                                Pos2::new(rect.left() + 10.0, rect.top() + 101.0),
-                                Align2::LEFT_CENTER,
-                                "AUDIO",
-                                FontId::proportional(11.0),
-                                theme::MUTED,
-                            );
-                        }
-                        if let Some(id) = response.dnd_release_payload::<SourceId>()
-                            && let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
-                        {
-                            self.add_at(
-                                vec![*id],
-                                Some(f64::from((pointer.x - origin) / zoom).max(0.0)),
-                            );
-                        }
-                        let clips = self.timeline().clips().to_vec();
-                        let mut over_clip = false;
-                        for clip in clips {
-                            let x = origin + clip.timeline_start as f32 * zoom;
-                            let w = (clip.duration() as f32 * zoom).max(3.0);
-                            let video = Rect::from_min_size(
-                                Pos2::new(x, rect.top() + 29.0),
-                                Vec2::new(w, 49.0),
-                            );
-                            let audio = Rect::from_min_size(
-                                Pos2::new(x, rect.top() + 82.0),
-                                Vec2::new(w, 38.0),
-                            );
-                            let separated = self
-                                .editor
-                                .metadata()
-                                .adjustments
-                                .get(&clip.id)
-                                .is_some_and(|a| a.audio_separated);
-                            let linked = if separated { video } else { video.union(audio) };
-                            if !linked.intersects(visible)
-                                && self.drag.as_ref().is_none_or(|drag| drag.clip != clip.id)
-                            {
-                                continue;
-                            }
-                            if clip.id == ClipId(1) {
-                                self.controls.insert("first-clip", linked);
-                            }
-                            let selected =
-                                self.selected_audio.is_none() && self.selected == Some(clip.id);
-                            let source = self
-                                .editor
-                                .metadata()
-                                .sources
-                                .iter()
-                                .find(|s| s.id == clip.source)
-                                .cloned();
-                            painter.rect_filled(
-                                video,
-                                4.0,
-                                if selected {
-                                    theme::SELECTED
-                                } else {
-                                    theme::SURFACE
-                                },
-                            );
-                            if let Some(source) = &source {
-                                self.paint_filmstrip(&painter, video, visible, &clip, source, zoom);
-                            }
-                            if !separated {
-                                painter.rect_filled(audio, 4.0, theme::AUDIO);
-                            }
-                            if selected {
-                                painter.rect_stroke(
-                                    linked.expand(1.0),
-                                    4.0,
-                                    Stroke::new(1.5, theme::ACCENT),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            if selected && video.width() >= 16.0 {
-                                for x in [video.left(), video.right() - 6.0] {
-                                    let handle = Rect::from_min_size(
-                                        Pos2::new(x, video.top()),
-                                        Vec2::new(6.0, video.height()),
-                                    );
-                                    painter.rect_filled(handle, 2.0, theme::ACCENT);
                                     painter.line_segment(
                                         [
-                                            Pos2::new(x + 3.0, video.center().y - 6.0),
-                                            Pos2::new(x + 3.0, video.center().y + 6.0),
+                                            Pos2::new(origin - 1.0, rect.top() + 26.0),
+                                            Pos2::new(origin - 1.0, rect.bottom()),
                                         ],
-                                        Stroke::new(1.5, theme::TEXT),
+                                        Stroke::new(1.0, theme::BORDER),
                                     );
-                                }
-                            }
-                            let cp = painter.with_clip_rect(video.intersect(visible));
-                            cp.rect_filled(
-                                Rect::from_min_size(video.min, Vec2::new(video.width(), 18.0)),
-                                0.0,
-                                Color32::from_black_alpha(170),
-                            );
-                            cp.text(
-                                video.min + Vec2::new(6.0, 3.0),
-                                Align2::LEFT_TOP,
-                                source.as_ref().map(|s| s.name()).unwrap_or_default(),
-                                FontId::proportional(12.0),
-                                Color32::WHITE,
-                            );
-                            if !separated
-                                && let Some(peaks) = self.waveforms.get(&clip.source)
-                                && !peaks.is_empty()
-                            {
-                                let adjustment = self
-                                    .editor
-                                    .metadata()
-                                    .adjustments
-                                    .get(&clip.id)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                paint_waveform(
-                                    &painter,
-                                    audio,
-                                    visible,
-                                    peaks,
-                                    clip.source_in,
-                                    zoom,
-                                    adjustment.gain_db,
-                                    adjustment.muted,
-                                );
-                            }
-                            let highlight_handled = self.paint_highlight_overlay(
-                                ui,
-                                &painter,
-                                &clip,
-                                source.as_ref(),
-                                video,
-                                audio,
-                                separated,
-                                visible,
-                                zoom,
-                            );
-                            over_clip |= highlight_handled;
-                            let interaction = ui.interact(
-                                linked,
-                                ui.id().with(("clip", clip.id.0)),
-                                Sense::click_and_drag(),
-                            );
-                            if interaction.has_focus() {
-                                self.timeline_focus = Some((interaction.id, clip.id));
-                                ui.memory_mut(|m| {
-                                    m.set_focus_lock_filter(
-                                        interaction.id,
-                                        egui::EventFilter {
-                                            horizontal_arrows: true,
-                                            ..Default::default()
-                                        },
-                                    );
-                                });
-                                painter.rect_stroke(
-                                    linked.shrink(3.0),
-                                    2.0,
-                                    Stroke::new(1.5, Color32::WHITE),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            interaction.widget_info(|| {
-                                egui::WidgetInfo::selected(
-                                    egui::WidgetType::SelectableLabel,
-                                    ui.is_enabled(),
-                                    self.selected == Some(clip.id),
-                                    format!(
-                                        "{}, {}, {} on timeline, in {}, out {}",
-                                        source
-                                            .as_ref()
-                                            .map_or_else(|| "Recording".into(), |s| s.name()),
-                                        if separated {
-                                            "video"
-                                        } else {
-                                            "linked video and audio"
-                                        },
-                                        time(clip.timeline_start),
-                                        time(clip.source_in),
-                                        time(clip.source_out)
-                                    ),
-                                )
-                            });
-                            over_clip |= interaction.hovered();
-                            if interaction.clicked() {
-                                self.selected_audio = None;
-                                self.selected = Some(clip.id);
-                                let x = interaction
-                                    .interact_pointer_pos()
-                                    .map_or(linked.left(), |p| p.x);
-                                self.click_clip(&clip, linked, x, zoom, true);
-                            }
-                            if interaction.drag_started() {
-                                self.selected_audio = None;
-                                self.stepping = None;
-                                let new_selection =
-                                    self.library_preview || self.selected != Some(clip.id);
-                                let preview_source = if new_selection {
-                                    clip.source_in
-                                } else {
-                                    clip.source_in + self.playhead - clip.timeline_start
-                                };
-                                if new_selection {
-                                    self.playhead = clip.timeline_start;
-                                }
-                                self.selected = Some(clip.id);
-                                self.library_preview = false;
-                                self.playing = false;
-                                let px = ui
-                                    .input(|i| i.pointer.press_origin())
-                                    .map_or(linked.center().x, |p| p.x);
-                                let mode = clip_drag_mode(linked, px);
-                                self.drag = Some(Drag {
-                                    base: self.editor.timeline().clone(),
-                                    clip: clip.id,
-                                    start: clip.timeline_start,
-                                    mode,
-                                    source_in: clip.source_in,
-                                    source_out: clip.source_out,
-                                    pointer_x: px,
-                                    playhead: self.playhead,
-                                    preview_source,
-                                });
-                            }
-                            if interaction.dragged()
-                                && let (Some(drag), Some(source)) = (&self.drag, &source)
-                            {
-                                let delta = f64::from(
-                                    (interaction
-                                        .interact_pointer_pos()
-                                        .map_or(drag.pointer_x, |p| p.x)
-                                        - drag.pointer_x)
-                                        / zoom,
-                                );
-                                let frame = source.rate.frame_seconds();
-                                let mut preview = Editor::new(drag.base.clone()).unwrap();
-                                let command = match drag.mode {
-                                    1 => Command::PreviewTrim {
-                                        clip: drag.clip,
-                                        start: (drag.source_in
-                                            + (delta / frame).round_ties_even() * frame)
-                                            .clamp(0.0, drag.source_out - frame),
-                                        end: drag.source_out,
-                                        source_duration: source.duration,
-                                        rate: source.rate,
-                                    },
-                                    2 => Command::PreviewTrim {
-                                        clip: drag.clip,
-                                        start: drag.source_in,
-                                        end: (drag.source_out
-                                            + (delta / frame).round_ties_even() * frame)
-                                            .clamp(drag.source_in + frame, source.duration),
-                                        source_duration: source.duration,
-                                        rate: source.rate,
-                                    },
-                                    _ => Command::Move {
-                                        clip: drag.clip,
-                                        position: drag.start + delta,
-                                        rate: source.rate,
-                                        snap: 8.0 / f64::from(zoom),
-                                    },
-                                };
-                                if preview.apply(command).is_ok() {
-                                    let retained = preview
-                                        .timeline()
-                                        .clips()
-                                        .iter()
-                                        .find(|c| c.id == drag.clip)
-                                        .unwrap();
-                                    self.playhead = retained.timeline_start
-                                        + drag.preview_source.clamp(
-                                            retained.source_in,
-                                            (retained.source_out - frame).max(retained.source_in),
-                                        )
-                                        - retained.source_in;
-                                    self.preview_timeline = Some(preview.timeline().clone());
-                                    self.request_key.clear();
-                                }
-                            }
-                            if interaction.drag_stopped() {
-                                if let (Some(preview), Some(drag), Some(source)) = (
-                                    self.preview_timeline.take(),
-                                    self.drag.take(),
-                                    source.as_ref(),
-                                ) && preview != drag.base
-                                {
-                                    let retained =
-                                        preview.clips().iter().find(|c| c.id == drag.clip).unwrap();
-                                    let command = if drag.mode == 0 {
-                                        Command::Replace {
-                                            clips: preview.clips().to_vec(),
+                                    for n in first..=last {
+                                        let seconds = n as f32 * second_step;
+                                        let x = origin + seconds * zoom;
+                                        painter.line_segment(
+                                            [
+                                                Pos2::new(x, rect.top() + 17.0),
+                                                Pos2::new(x, rect.top() + 26.0),
+                                            ],
+                                            Stroke::new(1.0, theme::BORDER_STRONG),
+                                        );
+                                        painter.line_segment(
+                                            [
+                                                Pos2::new(x, rect.top() + 27.0),
+                                                Pos2::new(x, rect.bottom()),
+                                            ],
+                                            Stroke::new(
+                                                1.0,
+                                                Color32::from_rgba_unmultiplied(255, 255, 255, 7),
+                                            ),
+                                        );
+                                        let mid_x = x + (second_step * 0.5) * zoom;
+                                        if second_step * zoom >= 64.0 && mid_x < rect.right() {
+                                            painter.line_segment(
+                                                [
+                                                    Pos2::new(mid_x, rect.top() + 21.0),
+                                                    Pos2::new(mid_x, rect.top() + 26.0),
+                                                ],
+                                                Stroke::new(1.0, theme::BORDER),
+                                            );
                                         }
-                                    } else {
-                                        Command::Trim {
-                                            clip: drag.clip,
-                                            start: retained.source_in,
-                                            end: retained.source_out,
-                                            source_duration: source.duration,
-                                            rate: source.rate,
-                                        }
-                                    };
-                                    self.apply(command);
-                                    if let Some(retained) = self
-                                        .editor
-                                        .timeline()
-                                        .clips()
-                                        .iter()
-                                        .find(|c| c.id == drag.clip)
+                                        painter.text(
+                                            Pos2::new(x + 5.0, rect.top() + 12.0),
+                                            Align2::LEFT_CENTER,
+                                            time(f64::from(seconds)),
+                                            FontId::monospace(10.5),
+                                            theme::MUTED,
+                                        );
+                                    }
+                                    // Compact rounded V1 / A1 track badge pills.
+                                    for (tag, y_center) in
+                                        [("V1", rect.top() + 56.0), ("A1", rect.top() + 104.0)]
                                     {
-                                        self.playhead = retained.timeline_start
-                                            + drag.preview_source.clamp(
-                                                retained.source_in,
-                                                (retained.source_out - source.rate.frame_seconds())
-                                                    .max(retained.source_in),
-                                            )
-                                            - retained.source_in;
-                                        self.request_key.clear();
+                                        let pill = Rect::from_center_size(
+                                            Pos2::new(rect.left() + 32.0, y_center),
+                                            Vec2::new(32.0, 20.0),
+                                        );
+                                        painter.rect(
+                                            pill,
+                                            5.0,
+                                            theme::SURFACE_SUBTLE,
+                                            Stroke::new(1.0, theme::BORDER),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        painter.text(
+                                            pill.center(),
+                                            Align2::CENTER_CENTER,
+                                            tag,
+                                            FontId::new(
+                                                10.5,
+                                                egui::FontFamily::Name("ui-semibold".into()),
+                                            ),
+                                            theme::MUTED,
+                                        );
                                     }
                                 }
-                                self.drag = None;
-                            }
-                            let keyboard = self.selected_audio.is_none()
-                                && self.selected == Some(clip.id)
-                                && !self.library_preview
-                                && (interaction.has_focus() || !ctx.wants_keyboard_input())
-                                && ctx
-                                    .input(|i| i.modifiers.shift && i.key_pressed(egui::Key::F10));
-                            if interaction.secondary_clicked() || keyboard {
-                                self.prepare_clip_menu(&clip, false);
-                            }
-                            let menu_id = egui::Popup::default_response_id(&interaction);
-                            let menu = clip_actions::context_menu(
-                                &interaction,
-                                keyboard,
-                                &mut self.keyboard_menu,
-                            );
-                            let restore_menu_focus = egui::Popup::is_id_open(ctx, menu_id)
-                                && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-                            menu.show(|ui| {
-                                self.selected_audio = None;
-                                self.selected = Some(clip.id);
-                                self.clip_edit_menu(ui);
-                                let can_suggest =
-                                    !self.busy && self.tools.is_some() && clip.duration() >= 15.0;
-                                if ui
-                                    .add_enabled(
-                                        can_suggest,
-                                        egui::Button::new("Suggest highlight"),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_disabled_hover_text(
-                                        "Requires a section of at least 15 seconds",
-                                    )
-                                    .clicked()
+                                if let Some(id) = response.dnd_release_payload::<SourceId>()
+                                    && let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
                                 {
-                                    self.request_highlight(clip.id, false, false);
-                                    ui.close();
+                                    self.add_at(
+                                        vec![*id],
+                                        Some(f64::from((pointer.x - origin) / zoom).max(0.0)),
+                                    );
                                 }
-                                ui.separator();
-                                if !separated
-                                    && source.as_ref().is_some_and(|s| !s.audio.is_empty())
-                                {
-                                    let separate = ui
-                                        .button("Separate audio")
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    self.controls.insert("separate-audio", separate.rect);
-                                    if separate.clicked() {
-                                        self.separate_selected_audio();
-                                        ui.close();
+                                let clips = self.timeline().clips().to_vec();
+                                let mut over_clip = false;
+                                for clip in clips {
+                                    let x = origin + clip.timeline_start as f32 * zoom;
+                                    let w = (clip.duration() as f32 * zoom).max(3.0);
+                                    let video = Rect::from_min_size(
+                                        Pos2::new(x, rect.top() + 31.0),
+                                        Vec2::new(w, 50.0),
+                                    );
+                                    let audio = Rect::from_min_size(
+                                        Pos2::new(x, rect.top() + 85.0),
+                                        Vec2::new(w, 38.0),
+                                    );
+                                    let separated = self
+                                        .editor
+                                        .metadata()
+                                        .adjustments
+                                        .get(&clip.id)
+                                        .is_some_and(|a| a.audio_separated);
+                                    let linked = if separated { video } else { video.union(audio) };
+                                    if !linked.intersects(visible)
+                                        && self
+                                            .drag
+                                            .as_ref()
+                                            .is_none_or(|drag| drag.clip != clip.id)
+                                    {
+                                        continue;
                                     }
-                                }
-                                if separated && self.link_audio_button(ui, Some(clip.id), true) {
-                                    ui.close();
-                                }
-                                if ui
-                                    .button("Duplicate")
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
+                                    if clip.id == ClipId(1) {
+                                        self.controls.insert("first-clip", linked);
+                                    }
+                                    let selected = self.selected_audio.is_none()
+                                        && self.selected == Some(clip.id);
+                                    let source = self
+                                        .editor
+                                        .metadata()
+                                        .sources
+                                        .iter()
+                                        .find(|s| s.id == clip.source)
+                                        .cloned();
+                                    painter.rect_filled(
+                                        video,
+                                        4.0,
+                                        if selected {
+                                            theme::SELECTED
+                                        } else {
+                                            theme::SURFACE
+                                        },
+                                    );
                                     if let Some(source) = &source {
-                                        self.apply(Command::Duplicate {
+                                        self.paint_filmstrip(
+                                            &painter, video, visible, &clip, source, zoom,
+                                        );
+                                    }
+                                    if !separated {
+                                        painter.rect_filled(audio, 4.0, theme::AUDIO);
+                                    }
+                                    if selected {
+                                        painter.rect_stroke(
+                                            linked.expand(0.5),
+                                            7.0,
+                                            Stroke::new(1.5, theme::ACCENT.gamma_multiply(0.85)),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    if selected && video.width() >= 20.0 {
+                                        let hovered_clip = ui.rect_contains_pointer(linked);
+                                        let grip_t = ui.ctx().animate_bool_with_time(
+                                            ui.id().with(("clip-grip", clip.id.0)),
+                                            hovered_clip
+                                                || self
+                                                    .drag
+                                                    .as_ref()
+                                                    .is_some_and(|d| d.clip == clip.id),
+                                            0.12,
+                                        );
+                                        let gw = 6.0 + 3.0 * grip_t;
+                                        for (is_left, gx) in
+                                            [(true, video.left()), (false, video.right() - gw)]
+                                        {
+                                            let handle = Rect::from_min_size(
+                                                Pos2::new(gx, linked.top()),
+                                                Vec2::new(gw, linked.height()),
+                                            );
+                                            let corner = if is_left {
+                                                egui::CornerRadius {
+                                                    nw: 6,
+                                                    sw: 6,
+                                                    ne: 0,
+                                                    se: 0,
+                                                }
+                                            } else {
+                                                egui::CornerRadius {
+                                                    nw: 0,
+                                                    sw: 0,
+                                                    ne: 6,
+                                                    se: 6,
+                                                }
+                                            };
+                                            painter.rect_filled(
+                                                handle,
+                                                corner,
+                                                theme::ACCENT.gamma_multiply(0.28 + 0.45 * grip_t),
+                                            );
+                                            painter.line_segment(
+                                                [
+                                                    Pos2::new(
+                                                        handle.center().x,
+                                                        handle.center().y - 10.0,
+                                                    ),
+                                                    Pos2::new(
+                                                        handle.center().x,
+                                                        handle.center().y + 10.0,
+                                                    ),
+                                                ],
+                                                Stroke::new(
+                                                    2.0,
+                                                    Color32::WHITE
+                                                        .gamma_multiply(0.65 + 0.35 * grip_t),
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    // Translucent floating dark filename pill instead of a full black stripe.
+                                    let cp = painter.with_clip_rect(video.intersect(visible));
+                                    let clip_title =
+                                        source.as_ref().map(|s| s.name()).unwrap_or_default();
+                                    if !clip_title.is_empty() && video.width() > 36.0 {
+                                        let title_galley = ui.fonts(|f| {
+                                            f.layout_no_wrap(
+                                                clip_title,
+                                                FontId::new(
+                                                    11.0,
+                                                    egui::FontFamily::Name("ui-semibold".into()),
+                                                ),
+                                                theme::TEXT,
+                                            )
+                                        });
+                                        let pill_w = (title_galley.size().x + 12.0)
+                                            .min(video.width() - 18.0);
+                                        let pill = Rect::from_min_size(
+                                            video.min + Vec2::new(8.0, 5.0),
+                                            Vec2::new(pill_w.max(16.0), 17.0),
+                                        );
+                                        cp.rect(
+                                            pill,
+                                            4.5,
+                                            Color32::from_rgba_unmultiplied(8, 10, 14, 195),
+                                            Stroke::new(
+                                                1.0,
+                                                Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+                                            ),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        cp.with_clip_rect(pill.shrink2(Vec2::new(5.0, 0.0)))
+                                            .galley(
+                                                Pos2::new(
+                                                    pill.left() + 6.0,
+                                                    pill.center().y - title_galley.rect.center().y,
+                                                ),
+                                                title_galley,
+                                                theme::TEXT,
+                                            );
+                                    }
+                                    if !separated
+                                        && let Some(peaks) = self.waveforms.get(&clip.source)
+                                        && !peaks.is_empty()
+                                    {
+                                        let adjustment = self
+                                            .editor
+                                            .metadata()
+                                            .adjustments
+                                            .get(&clip.id)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        paint_waveform(
+                                            &painter,
+                                            audio,
+                                            visible,
+                                            peaks,
+                                            clip.source_in,
+                                            zoom,
+                                            adjustment.gain_db,
+                                            adjustment.muted,
+                                        );
+                                    }
+                                    let highlight_handled = self.paint_highlight_overlay(
+                                        ui,
+                                        &painter,
+                                        &clip,
+                                        source.as_ref(),
+                                        video,
+                                        audio,
+                                        separated,
+                                        visible,
+                                        zoom,
+                                    );
+                                    over_clip |= highlight_handled;
+                                    let interaction = ui.interact(
+                                        linked,
+                                        ui.id().with(("clip", clip.id.0)),
+                                        Sense::click_and_drag(),
+                                    );
+                                    if interaction.has_focus() {
+                                        self.timeline_focus = Some((interaction.id, clip.id));
+                                        ui.memory_mut(|m| {
+                                            m.set_focus_lock_filter(
+                                                interaction.id,
+                                                egui::EventFilter {
+                                                    horizontal_arrows: true,
+                                                    ..Default::default()
+                                                },
+                                            );
+                                        });
+                                        painter.rect_stroke(
+                                            linked.shrink(3.0),
+                                            2.0,
+                                            Stroke::new(1.5, Color32::WHITE),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    interaction.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::WidgetType::SelectableLabel,
+                                            ui.is_enabled(),
+                                            self.selected == Some(clip.id),
+                                            format!(
+                                                "{}, {}, {} on timeline, in {}, out {}",
+                                                source.as_ref().map_or_else(
+                                                    || "Recording".into(),
+                                                    |s| s.name()
+                                                ),
+                                                if separated {
+                                                    "video"
+                                                } else {
+                                                    "linked video and audio"
+                                                },
+                                                time(clip.timeline_start),
+                                                time(clip.source_in),
+                                                time(clip.source_out)
+                                            ),
+                                        )
+                                    });
+                                    over_clip |= interaction.hovered();
+                                    if interaction.clicked() {
+                                        self.selected_audio = None;
+                                        self.selected = Some(clip.id);
+                                        let x = interaction
+                                            .interact_pointer_pos()
+                                            .map_or(linked.left(), |p| p.x);
+                                        self.click_clip(&clip, linked, x, zoom, true);
+                                    }
+                                    if interaction.drag_started() {
+                                        self.selected_audio = None;
+                                        self.stepping = None;
+                                        let new_selection =
+                                            self.library_preview || self.selected != Some(clip.id);
+                                        let preview_source = if new_selection {
+                                            clip.source_in
+                                        } else {
+                                            clip.source_in + self.playhead - clip.timeline_start
+                                        };
+                                        if new_selection {
+                                            self.playhead = clip.timeline_start;
+                                        }
+                                        self.selected = Some(clip.id);
+                                        self.library_preview = false;
+                                        self.playing = false;
+                                        let px = ui
+                                            .input(|i| i.pointer.press_origin())
+                                            .map_or(linked.center().x, |p| p.x);
+                                        let mode = clip_drag_mode(linked, px);
+                                        self.drag = Some(Drag {
+                                            base: self.editor.timeline().clone(),
                                             clip: clip.id,
-                                            rate: source.rate,
+                                            start: clip.timeline_start,
+                                            mode,
+                                            source_in: clip.source_in,
+                                            source_out: clip.source_out,
+                                            pointer_x: px,
+                                            playhead: self.playhead,
+                                            preview_source,
                                         });
                                     }
-                                    ui.close();
-                                }
-                                if ui
-                                    .button("Move earlier")
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    self.apply(Command::Swap {
-                                        clip: clip.id,
-                                        direction: -1,
+                                    if interaction.dragged()
+                                        && let (Some(drag), Some(source)) = (&self.drag, &source)
+                                    {
+                                        let delta = f64::from(
+                                            (interaction
+                                                .interact_pointer_pos()
+                                                .map_or(drag.pointer_x, |p| p.x)
+                                                - drag.pointer_x)
+                                                / zoom,
+                                        );
+                                        let frame = source.rate.frame_seconds();
+                                        let mut preview = Editor::new(drag.base.clone()).unwrap();
+                                        let command = match drag.mode {
+                                            1 => Command::PreviewTrim {
+                                                clip: drag.clip,
+                                                start: (drag.source_in
+                                                    + (delta / frame).round_ties_even() * frame)
+                                                    .clamp(0.0, drag.source_out - frame),
+                                                end: drag.source_out,
+                                                source_duration: source.duration,
+                                                rate: source.rate,
+                                            },
+                                            2 => Command::PreviewTrim {
+                                                clip: drag.clip,
+                                                start: drag.source_in,
+                                                end: (drag.source_out
+                                                    + (delta / frame).round_ties_even() * frame)
+                                                    .clamp(drag.source_in + frame, source.duration),
+                                                source_duration: source.duration,
+                                                rate: source.rate,
+                                            },
+                                            _ => Command::Move {
+                                                clip: drag.clip,
+                                                position: drag.start + delta,
+                                                rate: source.rate,
+                                                snap: 8.0 / f64::from(zoom),
+                                            },
+                                        };
+                                        if preview.apply(command).is_ok() {
+                                            let retained = preview
+                                                .timeline()
+                                                .clips()
+                                                .iter()
+                                                .find(|c| c.id == drag.clip)
+                                                .unwrap();
+                                            self.playhead = retained.timeline_start
+                                                + drag.preview_source.clamp(
+                                                    retained.source_in,
+                                                    (retained.source_out - frame)
+                                                        .max(retained.source_in),
+                                                )
+                                                - retained.source_in;
+                                            self.preview_timeline =
+                                                Some(preview.timeline().clone());
+                                            self.request_key.clear();
+                                        }
+                                    }
+                                    if interaction.drag_stopped() {
+                                        if let (Some(preview), Some(drag), Some(source)) = (
+                                            self.preview_timeline.take(),
+                                            self.drag.take(),
+                                            source.as_ref(),
+                                        ) && preview != drag.base
+                                        {
+                                            let retained = preview
+                                                .clips()
+                                                .iter()
+                                                .find(|c| c.id == drag.clip)
+                                                .unwrap();
+                                            let command = if drag.mode == 0 {
+                                                Command::Replace {
+                                                    clips: preview.clips().to_vec(),
+                                                }
+                                            } else {
+                                                Command::Trim {
+                                                    clip: drag.clip,
+                                                    start: retained.source_in,
+                                                    end: retained.source_out,
+                                                    source_duration: source.duration,
+                                                    rate: source.rate,
+                                                }
+                                            };
+                                            self.apply(command);
+                                            if let Some(retained) = self
+                                                .editor
+                                                .timeline()
+                                                .clips()
+                                                .iter()
+                                                .find(|c| c.id == drag.clip)
+                                            {
+                                                self.playhead = retained.timeline_start
+                                                    + drag.preview_source.clamp(
+                                                        retained.source_in,
+                                                        (retained.source_out
+                                                            - source.rate.frame_seconds())
+                                                        .max(retained.source_in),
+                                                    )
+                                                    - retained.source_in;
+                                                self.request_key.clear();
+                                            }
+                                        }
+                                        self.drag = None;
+                                    }
+                                    let keyboard = self.selected_audio.is_none()
+                                        && self.selected == Some(clip.id)
+                                        && !self.library_preview
+                                        && (interaction.has_focus() || !ctx.wants_keyboard_input())
+                                        && ctx.input(|i| {
+                                            i.modifiers.shift && i.key_pressed(egui::Key::F10)
+                                        });
+                                    if interaction.secondary_clicked() || keyboard {
+                                        self.prepare_clip_menu(&clip, false);
+                                    }
+                                    let menu_id = egui::Popup::default_response_id(&interaction);
+                                    let menu = clip_actions::context_menu(
+                                        &interaction,
+                                        keyboard,
+                                        &mut self.keyboard_menu,
+                                    );
+                                    let restore_menu_focus = egui::Popup::is_id_open(ctx, menu_id)
+                                        && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                                    menu.show(|ui| {
+                                        self.selected_audio = None;
+                                        self.selected = Some(clip.id);
+                                        self.clip_edit_menu(ui);
+                                        let can_suggest = !self.busy
+                                            && self.tools.is_some()
+                                            && clip.duration() >= 15.0;
+                                        if ui
+                                            .add_enabled(
+                                                can_suggest,
+                                                egui::Button::new("Suggest highlight"),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_disabled_hover_text(
+                                                "Requires a section of at least 15 seconds",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.request_highlight(clip.id, false, false);
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        if !separated
+                                            && source.as_ref().is_some_and(|s| !s.audio.is_empty())
+                                        {
+                                            let separate = ui
+                                                .button("Separate audio")
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            self.controls.insert("separate-audio", separate.rect);
+                                            if separate.clicked() {
+                                                self.separate_selected_audio();
+                                                ui.close();
+                                            }
+                                        }
+                                        if separated
+                                            && self.link_audio_button(ui, Some(clip.id), true)
+                                        {
+                                            ui.close();
+                                        }
+                                        if ui
+                                            .button("Duplicate")
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            if let Some(source) = &source {
+                                                self.apply(Command::Duplicate {
+                                                    clip: clip.id,
+                                                    rate: source.rate,
+                                                });
+                                            }
+                                            ui.close();
+                                        }
+                                        if ui
+                                            .button("Move earlier")
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            self.apply(Command::Swap {
+                                                clip: clip.id,
+                                                direction: -1,
+                                            });
+                                            ui.close();
+                                        }
+                                        if ui
+                                            .button("Move later")
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            self.apply(Command::Swap {
+                                                clip: clip.id,
+                                                direction: 1,
+                                            });
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .button(if separated {
+                                                "Delete video"
+                                            } else {
+                                                "Delete linked section"
+                                            })
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            self.apply(Command::Delete { clip: clip.id });
+                                            ui.close();
+                                        }
                                     });
-                                    ui.close();
+                                    if restore_menu_focus && !egui::Popup::is_id_open(ctx, menu_id)
+                                    {
+                                        ctx.memory_mut(|m| m.request_focus(interaction.id));
+                                    }
+                                    if self.keyboard_menu.is_some_and(|(id, _)| id == menu_id)
+                                        && !egui::Popup::is_id_open(ctx, menu_id)
+                                    {
+                                        self.keyboard_menu = None;
+                                    }
+                                    if self.drag.is_none() && !highlight_handled {
+                                        clip_hover_cursor(ui, &interaction);
+                                    }
                                 }
-                                if ui
-                                    .button("Move later")
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
+                                over_clip |= self
+                                    .paint_audio_items(ui, &painter, rect, visible, origin, zoom);
+                                self.paint_drop_preview(ui, &painter, rect, visible, origin, zoom);
+                                // The captured gesture owns the cursor even outside its original
+                                // edge or over a neighboring section.
+                                if ui.is_enabled()
+                                    && let Some(drag) = &self.drag
+                                    && ui.input(|i| i.pointer.primary_down())
                                 {
-                                    self.apply(Command::Swap {
-                                        clip: clip.id,
-                                        direction: 1,
+                                    ctx.set_cursor_icon(clip_drag_cursor(drag.mode));
+                                }
+                                if !over_clip
+                                    && !self.ignore_scrub_until_release
+                                    && (response.clicked()
+                                        || response.dragged()
+                                        || response.is_pointer_button_down_on())
+                                    && self.drag.is_none()
+                                    && self.audio_drag.is_none()
+                                    && let Some(p) = response.interact_pointer_pos()
+                                {
+                                    self.library_preview = false;
+                                    self.begin_scrub(2);
+                                    let target = f64::from((p.x - origin) / zoom)
+                                        .clamp(0.0, self.preview_duration());
+                                    if target != self.playhead {
+                                        self.seek(target);
+                                    }
+                                }
+                                if self.scrub.as_ref().is_some_and(|s| s.owner == 2)
+                                    && !ui.input(|i| i.pointer.primary_down())
+                                {
+                                    self.end_scrub(None);
+                                }
+                                self.controls.insert(
+                                    "ruler",
+                                    Rect::from_min_size(
+                                        Pos2::new(origin, rect.top()),
+                                        Vec2::new(rect.width() - 65.0, 26.0),
+                                    ),
+                                );
+                                if show_tracks {
+                                    let x = origin + self.playhead as f32 * zoom;
+                                    let mins = (self.playhead / 60.0).floor() as u64;
+                                    let secs = self.playhead % 60.0;
+                                    let badge_text = format!("{mins:02}:{secs:04.1}");
+                                    let badge_galley = ui.fonts(|f| {
+                                        f.layout_no_wrap(
+                                            badge_text,
+                                            FontId::monospace(10.5),
+                                            Color32::from_rgb(10, 12, 17),
+                                        )
                                     });
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui
-                                    .button(if separated {
-                                        "Delete video"
-                                    } else {
-                                        "Delete linked section"
-                                    })
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    self.apply(Command::Delete { clip: clip.id });
-                                    ui.close();
+                                    let bw = badge_galley.size().x + 10.0;
+                                    let bx = (x - bw * 0.5).clamp(
+                                        origin - 2.0,
+                                        (rect.right() - bw - 2.0).max(origin - 2.0),
+                                    );
+                                    let badge_rect = Rect::from_min_size(
+                                        Pos2::new(bx, rect.top() + 3.0),
+                                        Vec2::new(bw, 17.0),
+                                    );
+                                    painter.line_segment(
+                                        [
+                                            Pos2::new(x, rect.top() + 19.0),
+                                            Pos2::new(x, rect.bottom()),
+                                        ],
+                                        Stroke::new(1.75, theme::PLAYHEAD),
+                                    );
+                                    painter.rect_filled(badge_rect, 4.5, theme::PLAYHEAD);
+                                    painter.galley(
+                                        Pos2::new(
+                                            badge_rect.center().x - badge_galley.size().x * 0.5,
+                                            badge_rect.center().y - badge_galley.rect.center().y,
+                                        ),
+                                        badge_galley,
+                                        Color32::from_rgb(10, 12, 17),
+                                    );
                                 }
                             });
-                            if restore_menu_focus && !egui::Popup::is_id_open(ctx, menu_id) {
-                                ctx.memory_mut(|m| m.request_focus(interaction.id));
-                            }
-                            if self.keyboard_menu.is_some_and(|(id, _)| id == menu_id)
-                                && !egui::Popup::is_id_open(ctx, menu_id)
-                            {
-                                self.keyboard_menu = None;
-                            }
-                            if self.drag.is_none() && !highlight_handled {
-                                clip_hover_cursor(ui, &interaction);
-                            }
-                        }
-                        over_clip |=
-                            self.paint_audio_items(ui, &painter, rect, visible, origin, zoom);
-                        self.paint_drop_preview(ui, &painter, rect, visible, origin, zoom);
-                        // The captured gesture owns the cursor even outside its original
-                        // edge or over a neighboring section.
-                        if ui.is_enabled()
-                            && let Some(drag) = &self.drag
-                            && ui.input(|i| i.pointer.primary_down())
-                        {
-                            ctx.set_cursor_icon(clip_drag_cursor(drag.mode));
-                        }
-                        if !over_clip
-                            && !self.ignore_scrub_until_release
-                            && (response.clicked()
-                                || response.dragged()
-                                || response.is_pointer_button_down_on())
-                            && self.drag.is_none()
-                            && self.audio_drag.is_none()
-                            && let Some(p) = response.interact_pointer_pos()
-                        {
-                            self.library_preview = false;
-                            self.begin_scrub(2);
-                            let target = f64::from((p.x - origin) / zoom)
-                                .clamp(0.0, self.preview_duration());
-                            if target != self.playhead {
-                                self.seek(target);
-                            }
-                        }
-                        if self.scrub.as_ref().is_some_and(|s| s.owner == 2)
-                            && !ui.input(|i| i.pointer.primary_down())
-                        {
-                            self.end_scrub(None);
-                        }
-                        self.controls.insert(
-                            "ruler",
-                            Rect::from_min_size(
-                                Pos2::new(origin, rect.top()),
-                                Vec2::new(rect.width() - 65.0, 24.0),
-                            ),
-                        );
-                        if show_tracks {
-                            let x = origin + self.playhead as f32 * zoom;
-                            let cap_y = rect.top() + 2.0;
-                            painter.add(egui::Shape::convex_polygon(
-                                vec![
-                                    Pos2::new(x - 5.5, cap_y),
-                                    Pos2::new(x + 5.5, cap_y),
-                                    Pos2::new(x + 5.5, cap_y + 8.0),
-                                    Pos2::new(x, cap_y + 14.0),
-                                    Pos2::new(x - 5.5, cap_y + 8.0),
-                                ],
-                                theme::PLAYHEAD,
-                                Stroke::new(1.0, theme::CANVAS),
-                            ));
-                            painter.line_segment(
-                                [Pos2::new(x, rect.top() + 14.0), Pos2::new(x, rect.bottom())],
-                                Stroke::new(1.75, theme::PLAYHEAD),
-                            );
-                        }
                     });
+                theme::paint_top_specular(ui.painter(), card.response.rect, 11.0);
             });
     }
     fn inspector(&mut self, ctx: &egui::Context) {
@@ -2448,319 +3254,881 @@ impl EditorApp {
             "recording-interpretation",
             "inspector-separate-audio",
             "link-audio",
+            "inspector-audio",
+            "inspector-framing",
+            "inspector-color",
+            "export-settings",
+            "trim-reset",
+            "trim-in",
+            "trim-out",
         ] {
             self.controls.remove(control);
         }
+        // Keep self.settings synchronized with the Export inspector tab.
+        if self.settings && self.inspector_tab != 3 {
+            self.inspector_tab = 3;
+        } else if !self.settings && self.inspector_tab == 3 {
+            self.inspector_tab = 0;
+        }
         egui::SidePanel::right("inspector-graphite")
-            .frame(theme::panel_bordered(theme::PANEL))
+            .frame(theme::canvas_gutter(egui::Margin {
+                left: 0,
+                right: 8,
+                top: 8,
+                bottom: 8,
+            }))
             .resizable(true)
-            .default_width(256.0)
-            .width_range(240.0..=350.0)
+            .default_width(272.0)
+            .width_range(248.0..=360.0)
             .show(ctx, |ui| {
-                if self.busy && !self.exporting{ui.disable();}
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let mut pending_adjustment: Option<(ClipId, bool, ClipSettings)> = None;
-                    let mut pending_interpretation: Option<(SourceId, SourceInterpretation)> = None;
-                    let mut output = self.editor.metadata().output.clone();
-                    let original_output = output.clone();
-                    let recording=if self.library_preview{self.library_selected}else{self.selected_clip().map(|c|c.source)};
-                    if !self.library_preview && let Some(clip) = self.selected_clip() {
-                        let source_opt = self.editor.metadata().sources.iter().find(|s| s.id == clip.source).cloned();
-                        ui.horizontal(|ui| {
-                            ui.heading("Trim").on_hover_text(format!("Timeline position: {}", time(clip.timeline_start)));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if let Some(source) = &source_opt {
-                                    let reset = ui.add_enabled(clip.source_in != 0.0 || clip.source_out != source.duration, theme::button("Reset"))
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text("Restore the full recording");
-                                    self.controls.insert("trim-reset", reset.rect);
-                                    if reset.clicked() { self.trim(Some(0.0), Some(source.duration)); }
-                                }
-                            });
-                        });
-                        let mut start = clip.source_in;
-                        let mut end = clip.source_out;
-                        egui::Grid::new("trim-fields").show(ui, |ui| {
-                            let label = ui.label(egui::RichText::new("In").color(theme::SECONDARY));
-                            let response = trim_input(ui, &mut start, ("trim-in", clip.id.0), label.id);
-                            self.controls.insert("trim-in", response.rect);
-                            if response.changed() { self.trim(Some(start), None); }
-                            ui.end_row();
-                            let label = ui.label(egui::RichText::new("Out").color(theme::SECONDARY));
-                            let response = trim_input(ui, &mut end, ("trim-out", clip.id.0), label.id);
-                            self.controls.insert("trim-out", response.rect);
-                            if response.changed() { self.trim(None, Some(end)); }
-                            ui.end_row();
-                        });
-                        theme::action_row(ui, |ui| {
-                            if ui.add_enabled(self.can_trim_selected(true),theme::row_button("Trim before")).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Trim before the playhead (Q)").clicked() {
-                                self.quick_trim(true);
-                            }
-                            if ui.add_enabled(self.can_trim_selected(false),theme::row_button("Trim after")).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Trim after the playhead (W)").clicked() {
-                                self.quick_trim(false);
-                            }
-                        });
-                        let mut adjustment = if let Some(id)=self.selected_audio {self.editor.metadata().audio_items.iter().find(|a|a.clip.id==id).map(|a|a.settings.clone()).unwrap_or_default()} else {self.editor.metadata().adjustments.get(&clip.id).cloned().unwrap_or_default()};
-                        let previous_adjustment=adjustment.clone();
-                        theme::hairline(ui);
-                        let independent_audio=self.selected_audio.is_some();
-                        if !adjustment.audio_separated {
-                        let audio = egui::CollapsingHeader::new("Audio")
-                            .id_salt(("section-audio",independent_audio))
-                            .default_open(independent_audio)
-                            .show_unindented(ui, |ui| {
-                        if let Some(source) = &source_opt
-                        {
-                            egui::ComboBox::from_label("Track")
-                                .selected_text(
-                                    adjustment
-                                        .stream
-                                        .map_or("Default".into(), |s| format!("Stream {s}")),
-                                )
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut adjustment.stream, None, "Default").on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    for stream in &source.audio {
-                                        ui.selectable_value(
-                                            &mut adjustment.stream,
-                                            Some(stream.index),
-                                            format!("{} · {} ch", stream.label, stream.channels),
-                                        ).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    }
-                                }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        }
-                        let mute = ui.checkbox(&mut adjustment.muted, "Mute").on_hover_cursor(egui::CursorIcon::PointingHand);
-                        self.controls.insert("audio-mute", mute.rect);
-                        let volume = ui.horizontal(|ui| {
-                            let slider_w = (ui.available_width() - 140.0).clamp(76.0, 88.0);
-                            let r = theme::slim_slider(
-                                ui,
-                                &mut adjustment.gain_db,
-                                -60.0,
-                                24.0,
-                                false,
-                                slider_w,
-                                "Volume",
-                            );
-                            ui.add(
-                                egui::DragValue::new(&mut adjustment.gain_db)
-                                    .range(-60.0..=24.0)
-                                    .speed(0.2)
-                                    .fixed_decimals(1)
-                                    .suffix(" dB"),
-                            );
-                            ui.label(egui::RichText::new("Vol").small().color(theme::SECONDARY));
-                            r
-                        }).inner;
-                        self.controls.insert("audio-volume", volume.rect);
-                        ui.horizontal(|ui| {
-                            ui.label("Fade in");
-                            ui.add(
-                                egui::DragValue::new(&mut adjustment.fade_in)
-                                    .range(0.0..=clip.duration())
-                                    .speed(0.05)
-                                    .suffix(" s"),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Fade out");
-                            ui.add(
-                                egui::DragValue::new(&mut adjustment.fade_out)
-                                    .range(0.0..=clip.duration())
-                                    .speed(0.05)
-                                    .suffix(" s"),
-                            );
-                        });
-                        });
-                        self.controls.insert("inspector-audio", audio.header_response.rect);
-                        audio.header_response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if !independent_audio {
-                            let separate=ui.add_enabled(source_opt.as_ref().is_some_and(|s|!s.audio.is_empty()),theme::button("Separate audio")).on_hover_cursor(egui::CursorIcon::PointingHand);
-                            self.controls.insert("inspector-separate-audio",separate.rect);
-                            if separate.clicked() {self.separate_selected_audio();return;}
-                        }
-                        }
-                        if independent_audio || adjustment.audio_separated {
-                            let video = if independent_audio {self.video_for_selected_audio()} else {Some(clip.id)};
-                            if self.link_audio_button(ui, video, false) {return;}
-                        }
-                        if !independent_audio {
-                        theme::hairline(ui);
-                        let framing = egui::CollapsingHeader::new("Framing")
-                            .id_salt("section-framing")
-                            .default_open(false)
-                            .show_unindented(ui, |ui| {
-                        let mode = egui::ComboBox::from_id_salt("framing-mode")
-                            .selected_text(format!("{:?}", adjustment.framing))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut adjustment.framing, Framing::Fit, "Fit").on_hover_cursor(egui::CursorIcon::PointingHand);
-                                ui.selectable_value(&mut adjustment.framing, Framing::Fill, "Fill").on_hover_cursor(egui::CursorIcon::PointingHand);
-                                ui.selectable_value(&mut adjustment.framing, Framing::Crop, "Crop").on_hover_cursor(egui::CursorIcon::PointingHand);
-                            }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        self.controls.insert("framing-mode", mode.rect);
-                        egui::ComboBox::from_label("Rotate")
-                            .selected_text(format!("{}°", adjustment.rotation))
-                            .show_ui(ui, |ui| {
-                                for value in [0, 90, 180, 270] {
-                                    ui.selectable_value(
-                                        &mut adjustment.rotation,
-                                        value,
-                                        format!("{value}°"),
-                                    ).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                }
-                            }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if adjustment.framing == Framing::Crop {
-                            for (index, label) in
-                                ["Left", "Top", "Width", "Height"].iter().enumerate()
-                            {
-                                ui.add(
-                                    egui::Slider::new(&mut adjustment.crop[index], 0.0..=1.0)
-                                        .text(*label),
-                                );
-                            }
-                        }
-                        });
-                        self.controls.insert("inspector-framing", framing.header_response.rect);
-                        framing.header_response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        }
-                        if adjustment!=previous_adjustment {pending_adjustment = Some((clip.id, independent_audio, adjustment));}
+                let card = theme::studio_card_frame(egui::Margin::same(11)).show(ui, |ui| {
+                    ui.set_min_height(ui.available_height());
+                    if self.busy && !self.exporting {
+                        ui.disable();
                     }
-                    if self.selected_audio.is_none() && let Some(source)=recording.and_then(|id|self.editor.metadata().sources.iter().find(|s|s.id==id).cloned()){
-                        theme::hairline(ui);
-                        let color = egui::CollapsingHeader::new("Recording color")
-                            .id_salt("recording-color")
-                            .default_open(false)
-                            .show_unindented(ui, |ui| {
-                        let original_interp = self.editor.metadata().interpretations.get(&source.id).copied().unwrap_or_default();
-                        let mut interpretation = original_interp;
-                        let interpretation_response = egui::ComboBox::from_id_salt("source-interpretation").selected_text(match interpretation {SourceInterpretation::Auto=>"From recording",SourceInterpretation::Sdr709=>"SDR Rec.709",SourceInterpretation::Srgb=>"SDR sRGB",SourceInterpretation::Pq2020=>"HDR PQ / Rec.2020",SourceInterpretation::Hlg2020=>"HDR HLG / Rec.2020"}).show_ui(ui,|ui|{for (value,label) in [(SourceInterpretation::Auto,"From recording"),(SourceInterpretation::Sdr709,"SDR Rec.709"),(SourceInterpretation::Srgb,"SDR sRGB"),(SourceInterpretation::Pq2020,"HDR PQ / Rec.2020"),(SourceInterpretation::Hlg2020,"HDR HLG / Rec.2020")]{ui.selectable_value(&mut interpretation,value,label).on_hover_cursor(egui::CursorIcon::PointingHand);}}).response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        self.controls.insert("recording-interpretation", interpretation_response.rect);
-                        if interpretation != original_interp {
-                            pending_interpretation = Some((source.id, interpretation));
-                        }
-                        });
-                        self.controls.insert("inspector-color", color.header_response.rect);
-                        color.header_response.on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(format!("{} · {} · {}",source.transfer,source.primaries,source.matrix));
-                        if source.transfer=="unknown" || source.primaries=="unknown" || source.matrix=="unknown"{ui.label("Color metadata missing").on_hover_text("Unspecified metadata uses SDR Rec.709 for YUV or sRGB for RGB. Choose an interpretation if the recording was made differently.");}
-                        if source.hdr() && source.primaries!="bt2020"{ui.label("Conflicting HDR metadata").on_hover_text("HDR transfer and color primaries disagree. Confirm the intended interpretation.");}
 
+                    // Gliding 4-tab Segmented Control: [ Trim | Audio | Video | Export ]
+                    let (clicked_tab, tab_rects) = theme::segmented_tabs(
+                        ui,
+                        egui::Id::new("inspector-seg-tabs"),
+                        self.inspector_tab,
+                        &["Trim", "Audio", "Video", "Export"],
+                    );
+                    if let Some(r) = tab_rects.first().copied() {
+                        self.controls.insert("inspector-trim", r);
                     }
-                    theme::hairline(ui);
-                    let export = egui::CollapsingHeader::new("Export settings")
-                        .id_salt("export-settings-sidebar")
-                        .open(Some(self.settings))
-                        .show_unindented(ui, |ui| {
-                        if output.profile==ColorProfile::Hdr10{
-                            let display=self.playback.as_ref().and_then(|p|p.status().display);
-                            let state=match display {Some(display) if display.hdr_active=>"Windows HDR is active on the preview display",Some(display) if display.state_known=>"Windows HDR is inactive on the preview display",_=>"Display HDR state unavailable"};
-                            ui.checkbox(&mut self.hdr_preview,"HDR preview").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{state}. Uses tone-mapped SDR when Windows HDR is inactive or the preview uses software rendering."));
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label("Size");
-                            ui.add(
-                                egui::DragValue::new(&mut output.width)
-                                    .range(2..=16384)
-                                    .speed(2),
-                            );
-                            ui.label("×");
-                            ui.add(
-                                egui::DragValue::new(&mut output.height)
-                                    .range(2..=16384)
-                                    .speed(2),
-                            );
-                        });
-                        egui::ComboBox::from_label("Frame rate")
-                            .selected_text(output.rate.rational())
-                            .show_ui(ui, |ui| {
-                                for rate in [
-                                    "24/1",
-                                    "25/1",
-                                    "30/1",
-                                    "30000/1001",
-                                    "50/1",
-                                    "60/1",
-                                    "60000/1001",
-                                    "120/1",
-                                ] {
-                                    let value = editor_core::FrameRate::parse(rate).unwrap();
-                                    ui.selectable_value(&mut output.rate, value, rate).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                }
-                            }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        egui::ComboBox::from_label("Color")
-                            .selected_text(match output.profile {ColorProfile::Sdr=>"SDR",ColorProfile::Hdr10=>"HDR10"})
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut output.profile,
-                                    ColorProfile::Sdr,
-                                    "SDR · Rec.709",
-                                ).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                ui.selectable_value(
-                                    &mut output.profile,
-                                    ColorProfile::Hdr10,
-                                    "HDR10 · PQ / Rec.2020",
-                                ).on_hover_cursor(egui::CursorIcon::PointingHand);
-                            }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        egui::ComboBox::from_label("Codec")
-                            .selected_text(match output.codec {Codec::Av1=>"AV1",Codec::Hevc=>"HEVC",Codec::H264=>"H.264"})
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut output.codec, Codec::Av1, "AV1").on_hover_cursor(egui::CursorIcon::PointingHand);
-                                ui.selectable_value(
-                                    &mut output.codec,
-                                    Codec::Hevc,
-                                    "HEVC",
-                                ).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if output.profile == ColorProfile::Sdr {
-                                    ui.selectable_value(
-                                        &mut output.codec,
-                                        Codec::H264,
-                                        "H.264",
-                                    ).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                }
-                            }).response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if output.profile == ColorProfile::Hdr10
-                            && output.codec == Codec::H264
-                        {
-                            output.codec = Codec::Hevc;
-                        }
-                        ui.checkbox(&mut output.gpu, "NVIDIA GPU encoding").on_hover_cursor(egui::CursorIcon::PointingHand);
-                        ui.horizontal(|ui| {
-                            let mut q = f64::from(output.quality);
-                            let slider_w = (ui.available_width() - 104.0).clamp(72.0, 120.0);
-                            if theme::slim_slider(ui, &mut q, 0.0, 51.0, false, slider_w, "Quality")
-                                .on_hover_text("Lower values preserve more detail and create larger files.")
-                                .changed()
-                            {
-                                output.quality = q.round().clamp(0.0, 51.0) as u32;
-                            }
-                            ui.add(egui::DragValue::new(&mut output.quality).range(0..=51));
-                            ui.label(egui::RichText::new("Quality").small().color(theme::SECONDARY));
-                        });
-                        });
-                    self.controls.insert("export-settings", export.header_response.rect);
-                    if export.header_response.clicked() { self.settings = !self.settings; }
-                    export.header_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if let Some(r) = tab_rects.get(1).copied() {
+                        self.controls.insert("inspector-audio", r);
+                    }
+                    if let Some(r) = tab_rects.get(2).copied() {
+                        self.controls.insert("inspector-framing", r);
+                        self.controls.insert("inspector-color", r);
+                    }
+                    if let Some(r) = tab_rects.get(3).copied() {
+                        self.controls.insert("export-settings", r);
+                    }
+                    if let Some(idx) = clicked_tab {
+                        self.inspector_tab = idx;
+                        self.settings = idx == 3;
+                    }
+                    ui.add_space(10.0);
 
-                    if pending_adjustment.is_some()
-                        || pending_interpretation.is_some()
-                        || output != original_output
-                    {
-                        let mut metadata = self.editor.metadata().clone();
-                        if let Some((clip_id, independent_audio, adjustment)) = pending_adjustment {
-                            if independent_audio {
-                                if let Some(item) = metadata.audio_items.iter_mut().find(|a| a.clip.id == clip_id) {
-                                    item.settings = adjustment;
-                                }
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        let mut pending_adjustment: Option<(ClipId, bool, ClipSettings)> = None;
+                        let mut pending_interpretation: Option<(SourceId, SourceInterpretation)> =
+                            None;
+                        let mut output = self.editor.metadata().output.clone();
+                        let original_output = output.clone();
+                        let recording = if self.library_preview {
+                            self.library_selected
+                        } else {
+                            self.selected_clip().map(|c| c.source)
+                        };
+                        let clip_opt = if !self.library_preview {
+                            self.selected_clip()
+                        } else {
+                            None
+                        };
+                        let source_opt = clip_opt.as_ref().and_then(|clip| {
+                            self.editor
+                                .metadata()
+                                .sources
+                                .iter()
+                                .find(|s| s.id == clip.source)
+                                .cloned()
+                        });
+                        let independent_audio = self.selected_audio.is_some();
+                        let mut adjustment = clip_opt.as_ref().map(|clip| {
+                            if let Some(id) = self.selected_audio {
+                                self.editor
+                                    .metadata()
+                                    .audio_items
+                                    .iter()
+                                    .find(|a| a.clip.id == id)
+                                    .map(|a| a.settings.clone())
+                                    .unwrap_or_default()
                             } else {
-                                metadata.adjustments.insert(clip_id, adjustment);
+                                self.editor
+                                    .metadata()
+                                    .adjustments
+                                    .get(&clip.id)
+                                    .cloned()
+                                    .unwrap_or_default()
+                            }
+                        });
+                        let previous_adjustment = adjustment.clone();
+
+                        match self.inspector_tab {
+                            // ── Tab 0: Trim ────────────────────────────────────
+                            0 => {
+                                if let Some(clip) = &clip_opt {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("Trim Range")
+                                                .font(FontId::new(
+                                                    13.5,
+                                                    egui::FontFamily::Name("ui-semibold".into()),
+                                                ))
+                                                .color(theme::TEXT),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Timeline position: {}",
+                                            time(clip.timeline_start)
+                                        ));
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if let Some(source) = &source_opt {
+                                                    let can_reset = clip.source_in != 0.0
+                                                        || clip.source_out != source.duration;
+                                                    let reset = ui
+                                                        .add_enabled_ui(can_reset, |ui| {
+                                                            theme::studio_button(
+                                                                ui,
+                                                                theme::ButtonTone::Ghost,
+                                                                None,
+                                                                None,
+                                                                "Reset",
+                                                                Vec2::new(48.0, 22.0),
+                                                                22.0,
+                                                            )
+                                                        })
+                                                        .inner
+                                                        .on_hover_text("Restore the full recording");
+                                                    self.controls.insert("trim-reset", reset.rect);
+                                                    if reset.clicked() {
+                                                        self.trim(
+                                                            Some(0.0),
+                                                            Some(source.duration),
+                                                        );
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+
+                                    // 2-column recessed IN / OUT boxes
+                                    let mut start = clip.source_in;
+                                    let mut end = clip.source_out;
+                                    let col_w = ((ui.available_width() - 8.0) * 0.5).max(86.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        egui::Frame::new()
+                                            .fill(theme::RAIL)
+                                            .stroke(Stroke::new(1.0, theme::BORDER))
+                                            .corner_radius(egui::CornerRadius::same(8))
+                                            .inner_margin(egui::Margin::symmetric(8, 6))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width((col_w - 16.0).max(60.0));
+                                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                                    let lbl = ui.label(
+                                                        egui::RichText::new("IN")
+                                                            .size(10.0)
+                                                            .color(theme::MUTED),
+                                                    );
+                                                    let resp = trim_input(
+                                                        ui,
+                                                        &mut start,
+                                                        ("trim-in", clip.id.0),
+                                                        lbl.id,
+                                                    );
+                                                    self.controls.insert("trim-in", resp.rect);
+                                                    if resp.changed() {
+                                                        self.trim(Some(start), None);
+                                                    }
+                                                });
+                                            });
+                                        egui::Frame::new()
+                                            .fill(theme::RAIL)
+                                            .stroke(Stroke::new(1.0, theme::BORDER))
+                                            .corner_radius(egui::CornerRadius::same(8))
+                                            .inner_margin(egui::Margin::symmetric(8, 6))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width((col_w - 16.0).max(60.0));
+                                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                                    let lbl = ui.label(
+                                                        egui::RichText::new("OUT")
+                                                            .size(10.0)
+                                                            .color(theme::MUTED),
+                                                    );
+                                                    let resp = trim_input(
+                                                        ui,
+                                                        &mut end,
+                                                        ("trim-out", clip.id.0),
+                                                        lbl.id,
+                                                    );
+                                                    self.controls.insert("trim-out", resp.rect);
+                                                    if resp.changed() {
+                                                        self.trim(None, Some(end));
+                                                    }
+                                                });
+                                            });
+                                    });
+
+                                    // 2-column Before / After quick-trim icon pair
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        if ui
+                                            .add_enabled_ui(self.can_trim_selected(true), |ui| {
+                                                theme::studio_button(
+                                                    ui,
+                                                    theme::ButtonTone::Soft,
+                                                    Some(icons::Icon::TrimBefore),
+                                                    None,
+                                                    "Before",
+                                                    Vec2::new(col_w, 28.0),
+                                                    28.0,
+                                                )
+                                            })
+                                            .inner
+                                            .on_hover_text("Trim before the playhead (Q)")
+                                            .clicked()
+                                        {
+                                            self.quick_trim(true);
+                                        }
+                                        if ui
+                                            .add_enabled_ui(self.can_trim_selected(false), |ui| {
+                                                theme::studio_button(
+                                                    ui,
+                                                    theme::ButtonTone::Soft,
+                                                    None,
+                                                    Some(icons::Icon::TrimAfter),
+                                                    "After",
+                                                    Vec2::new(col_w, 28.0),
+                                                    28.0,
+                                                )
+                                            })
+                                            .inner
+                                            .on_hover_text("Trim after the playhead (W)")
+                                            .clicked()
+                                        {
+                                            self.quick_trim(false);
+                                        }
+                                    });
+
+                                    // Recessed Clip Length summary pill
+                                    egui::Frame::new()
+                                        .fill(theme::RAIL)
+                                        .stroke(Stroke::new(1.0, theme::BORDER))
+                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .inner_margin(egui::Margin::symmetric(10, 7))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new("CLIP LENGTH")
+                                                        .size(10.5)
+                                                        .color(theme::MUTED),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(time(
+                                                                clip.duration(),
+                                                            ))
+                                                            .monospace()
+                                                            .size(12.2)
+                                                            .color(theme::ACCENT_SOFT),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        });
+
+                                    theme::hairline(ui);
+                                    let full_w = ui.available_width();
+                                    let separated = adjustment
+                                        .as_ref()
+                                        .is_some_and(|a| a.audio_separated);
+                                    if !independent_audio && !separated {
+                                        let can_sep = source_opt
+                                            .as_ref()
+                                            .is_some_and(|s| !s.audio.is_empty());
+                                        let separate = ui
+                                            .add_enabled_ui(can_sep, |ui| {
+                                                theme::studio_button(
+                                                    ui,
+                                                    theme::ButtonTone::Soft,
+                                                    Some(icons::Icon::Waveform),
+                                                    None,
+                                                    "Separate audio track",
+                                                    Vec2::new(full_w, 29.0),
+                                                    29.0,
+                                                )
+                                            })
+                                            .inner;
+                                        self.controls
+                                            .insert("inspector-separate-audio", separate.rect);
+                                        if separate.clicked() {
+                                            self.separate_selected_audio();
+                                            return;
+                                        }
+                                    } else {
+                                        let video = if independent_audio {
+                                            self.video_for_selected_audio()
+                                        } else {
+                                            Some(clip.id)
+                                        };
+                                        if self.link_audio_button(ui, video, false) {
+                                            return;
+                                        }
+                                    }
+
+                                    if !independent_audio {
+                                        let can_hl = self.can_suggest_highlight();
+                                        let hl_btn = ui
+                                            .add_enabled_ui(can_hl, |ui| {
+                                                theme::studio_button(
+                                                    ui,
+                                                    theme::ButtonTone::Amber,
+                                                    Some(icons::Icon::Sparkle),
+                                                    None,
+                                                    "Suggest highlight",
+                                                    Vec2::new(full_w, 29.0),
+                                                    29.0,
+                                                )
+                                            })
+                                            .inner
+                                            .on_hover_text(
+                                                "Analyze audio & video to propose the best highlight",
+                                            );
+                                        if hl_btn.clicked()
+                                            && let Some(target) = self.highlight_target_clip()
+                                        {
+                                            self.request_highlight(target.id, false, false);
+                                        }
+                                    }
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Select a clip on the timeline to trim.",
+                                        )
+                                        .size(12.5)
+                                        .color(theme::MUTED),
+                                    );
+                                }
+                            }
+
+                            // ── Tab 1: Audio ───────────────────────────────────
+                            1 => {
+                                if let (Some(clip), Some(adj)) = (&clip_opt, &mut adjustment) {
+                                    ui.label(
+                                        egui::RichText::new("Audio Track")
+                                            .font(FontId::new(
+                                                13.5,
+                                                egui::FontFamily::Name("ui-semibold".into()),
+                                            ))
+                                            .color(theme::TEXT),
+                                    );
+                                    if !adj.audio_separated {
+                                        if let Some(source) = &source_opt {
+                                            egui::ComboBox::from_label("Track")
+                                                .selected_text(
+                                                    adj.stream.map_or("Default".into(), |s| {
+                                                        format!("Stream {s}")
+                                                    }),
+                                                )
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut adj.stream,
+                                                        None,
+                                                        "Default",
+                                                    )
+                                                    .on_hover_cursor(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                    for stream in &source.audio {
+                                                        ui.selectable_value(
+                                                            &mut adj.stream,
+                                                            Some(stream.index),
+                                                            format!(
+                                                                "{} · {} ch",
+                                                                stream.label, stream.channels
+                                                            ),
+                                                        )
+                                                        .on_hover_cursor(
+                                                            egui::CursorIcon::PointingHand,
+                                                        );
+                                                    }
+                                                })
+                                                .response
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        }
+                                        let mute = ui
+                                            .checkbox(&mut adj.muted, "Mute audio")
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        self.controls.insert("audio-mute", mute.rect);
+                                        let volume = ui
+                                            .horizontal(|ui| {
+                                                let slider_w =
+                                                    (ui.available_width() - 104.0).clamp(64.0, 120.0);
+                                                let r = theme::slim_slider(
+                                                    ui,
+                                                    &mut adj.gain_db,
+                                                    -60.0,
+                                                    24.0,
+                                                    false,
+                                                    slider_w,
+                                                    "Volume",
+                                                );
+                                                ui.add(
+                                                    egui::DragValue::new(&mut adj.gain_db)
+                                                        .range(-60.0..=24.0)
+                                                        .speed(0.2)
+                                                        .fixed_decimals(1)
+                                                        .suffix(" dB"),
+                                                );
+                                                r
+                                            })
+                                            .inner;
+                                        self.controls.insert("audio-volume", volume.rect);
+                                        egui::Frame::new()
+                                            .fill(theme::RAIL)
+                                            .stroke(Stroke::new(1.0, theme::BORDER))
+                                            .corner_radius(egui::CornerRadius::same(8))
+                                            .inner_margin(egui::Margin::symmetric(10, 8))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Fade in")
+                                                            .color(theme::SECONDARY),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.add(
+                                                                egui::DragValue::new(
+                                                                    &mut adj.fade_in,
+                                                                )
+                                                                .range(0.0..=clip.duration())
+                                                                .speed(0.05)
+                                                                .suffix(" s"),
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Fade out")
+                                                            .color(theme::SECONDARY),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.add(
+                                                                egui::DragValue::new(
+                                                                    &mut adj.fade_out,
+                                                                )
+                                                                .range(0.0..=clip.duration())
+                                                                .speed(0.05)
+                                                                .suffix(" s"),
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                        if !independent_audio {
+                                            let full_w = ui.available_width();
+                                            let separate = ui
+                                                .add_enabled_ui(
+                                                    source_opt
+                                                        .as_ref()
+                                                        .is_some_and(|s| !s.audio.is_empty()),
+                                                    |ui| {
+                                                        theme::studio_button(
+                                                            ui,
+                                                            theme::ButtonTone::Soft,
+                                                            Some(icons::Icon::Waveform),
+                                                            None,
+                                                            "Separate audio track",
+                                                            Vec2::new(full_w, 29.0),
+                                                            29.0,
+                                                        )
+                                                    },
+                                                )
+                                                .inner;
+                                            self.controls.insert(
+                                                "inspector-separate-audio",
+                                                separate.rect,
+                                            );
+                                            if separate.clicked() {
+                                                self.separate_selected_audio();
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    if independent_audio || adj.audio_separated {
+                                        let video = if independent_audio {
+                                            self.video_for_selected_audio()
+                                        } else {
+                                            Some(clip.id)
+                                        };
+                                        if self.link_audio_button(ui, video, false) {
+                                            return;
+                                        }
+                                    }
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Select a clip on the timeline to adjust audio.",
+                                        )
+                                        .size(12.5)
+                                        .color(theme::MUTED),
+                                    );
+                                }
+                            }
+
+                            // ── Tab 2: Video (Framing + Recording color) ──────
+                            2 => {
+                                if !independent_audio
+                                    && let Some(adj) = &mut adjustment
+                                {
+                                    ui.label(
+                                        egui::RichText::new("Framing")
+                                            .font(FontId::new(
+                                                13.5,
+                                                egui::FontFamily::Name("ui-semibold".into()),
+                                            ))
+                                            .color(theme::TEXT),
+                                    );
+                                    let mode = egui::ComboBox::from_id_salt("framing-mode")
+                                        .selected_text(format!("{:?}", adj.framing))
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut adj.framing, Framing::Fit, "Fit")
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            ui.selectable_value(
+                                                &mut adj.framing,
+                                                Framing::Fill,
+                                                "Fill",
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            ui.selectable_value(
+                                                &mut adj.framing,
+                                                Framing::Crop,
+                                                "Crop",
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        })
+                                        .response
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    self.controls.insert("framing-mode", mode.rect);
+                                    egui::ComboBox::from_label("Rotate")
+                                        .selected_text(format!("{}°", adj.rotation))
+                                        .show_ui(ui, |ui| {
+                                            for value in [0, 90, 180, 270] {
+                                                ui.selectable_value(
+                                                    &mut adj.rotation,
+                                                    value,
+                                                    format!("{value}°"),
+                                                )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            }
+                                        })
+                                        .response
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if adj.framing == Framing::Crop {
+                                        for (index, label) in
+                                            ["Left", "Top", "Width", "Height"].iter().enumerate()
+                                        {
+                                            ui.add(
+                                                egui::Slider::new(&mut adj.crop[index], 0.0..=1.0)
+                                                    .text(*label),
+                                            );
+                                        }
+                                    }
+                                    theme::hairline(ui);
+                                }
+                                if self.selected_audio.is_none()
+                                    && let Some(source) = recording.and_then(|id| {
+                                        self.editor
+                                            .metadata()
+                                            .sources
+                                            .iter()
+                                            .find(|s| s.id == id)
+                                            .cloned()
+                                    })
+                                {
+                                    ui.label(
+                                        egui::RichText::new("Recording Color")
+                                            .font(FontId::new(
+                                                13.5,
+                                                egui::FontFamily::Name("ui-semibold".into()),
+                                            ))
+                                            .color(theme::TEXT),
+                                    )
+                                    .on_hover_text(format!(
+                                        "{} · {} · {}",
+                                        source.transfer, source.primaries, source.matrix
+                                    ));
+                                    let original_interp = self
+                                        .editor
+                                        .metadata()
+                                        .interpretations
+                                        .get(&source.id)
+                                        .copied()
+                                        .unwrap_or_default();
+                                    let mut interpretation = original_interp;
+                                    let interpretation_response =
+                                        egui::ComboBox::from_id_salt("source-interpretation")
+                                            .selected_text(match interpretation {
+                                                SourceInterpretation::Auto => "From recording",
+                                                SourceInterpretation::Sdr709 => "SDR Rec.709",
+                                                SourceInterpretation::Srgb => "SDR sRGB",
+                                                SourceInterpretation::Pq2020 => {
+                                                    "HDR PQ / Rec.2020"
+                                                }
+                                                SourceInterpretation::Hlg2020 => {
+                                                    "HDR HLG / Rec.2020"
+                                                }
+                                            })
+                                            .show_ui(ui, |ui| {
+                                                for (value, label) in [
+                                                    (SourceInterpretation::Auto, "From recording"),
+                                                    (SourceInterpretation::Sdr709, "SDR Rec.709"),
+                                                    (SourceInterpretation::Srgb, "SDR sRGB"),
+                                                    (
+                                                        SourceInterpretation::Pq2020,
+                                                        "HDR PQ / Rec.2020",
+                                                    ),
+                                                    (
+                                                        SourceInterpretation::Hlg2020,
+                                                        "HDR HLG / Rec.2020",
+                                                    ),
+                                                ] {
+                                                    ui.selectable_value(
+                                                        &mut interpretation,
+                                                        value,
+                                                        label,
+                                                    )
+                                                    .on_hover_cursor(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    self.controls.insert(
+                                        "recording-interpretation",
+                                        interpretation_response.rect,
+                                    );
+                                    if interpretation != original_interp {
+                                        pending_interpretation = Some((source.id, interpretation));
+                                    }
+                                    if source.transfer == "unknown"
+                                        || source.primaries == "unknown"
+                                        || source.matrix == "unknown"
+                                    {
+                                        ui.label(
+                                            egui::RichText::new("Color metadata missing")
+                                                .size(12.0)
+                                                .color(theme::SUGGEST_TEXT),
+                                        )
+                                        .on_hover_text("Unspecified metadata uses SDR Rec.709 for YUV or sRGB for RGB. Choose an interpretation if the recording was made differently.");
+                                    }
+                                    if source.hdr() && source.primaries != "bt2020" {
+                                        ui.label(
+                                            egui::RichText::new("Conflicting HDR metadata")
+                                                .size(12.0)
+                                                .color(theme::SUGGEST_TEXT),
+                                        )
+                                        .on_hover_text("HDR transfer and color primaries disagree. Confirm the intended interpretation.");
+                                    }
+                                } else if clip_opt.is_none() {
+                                    ui.label(
+                                        egui::RichText::new("Import a clip to edit video settings.")
+                                            .size(12.5)
+                                            .color(theme::MUTED),
+                                    );
+                                }
+                            }
+
+                            // ── Tab 3: Export settings ─────────────────────────
+                            _ => {
+                                ui.label(
+                                    egui::RichText::new("Export Settings")
+                                        .font(FontId::new(
+                                            13.5,
+                                            egui::FontFamily::Name("ui-semibold".into()),
+                                        ))
+                                        .color(theme::TEXT),
+                                );
+                                if output.profile == ColorProfile::Hdr10 {
+                                    let display =
+                                        self.playback.as_ref().and_then(|p| p.status().display);
+                                    let state = match display {
+                                        Some(display) if display.hdr_active => {
+                                            "Windows HDR is active on the preview display"
+                                        }
+                                        Some(display) if display.state_known => {
+                                            "Windows HDR is inactive on the preview display"
+                                        }
+                                        _ => "Display HDR state unavailable",
+                                    };
+                                    ui.checkbox(&mut self.hdr_preview, "HDR preview")
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(format!(
+                                            "{state}. Uses tone-mapped SDR when Windows HDR is inactive or the preview uses software rendering."
+                                        ));
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Size").color(theme::SECONDARY));
+                                    ui.add(
+                                        egui::DragValue::new(&mut output.width)
+                                            .range(2..=16384)
+                                            .speed(2),
+                                    );
+                                    ui.label("×");
+                                    ui.add(
+                                        egui::DragValue::new(&mut output.height)
+                                            .range(2..=16384)
+                                            .speed(2),
+                                    );
+                                });
+                                egui::ComboBox::from_label("Frame rate")
+                                    .selected_text(output.rate.rational())
+                                    .show_ui(ui, |ui| {
+                                        for rate in [
+                                            "24/1",
+                                            "25/1",
+                                            "30/1",
+                                            "30000/1001",
+                                            "50/1",
+                                            "60/1",
+                                            "60000/1001",
+                                            "120/1",
+                                        ] {
+                                            let value = editor_core::FrameRate::parse(rate).unwrap();
+                                            ui.selectable_value(&mut output.rate, value, rate)
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                egui::ComboBox::from_label("Color")
+                                    .selected_text(match output.profile {
+                                        ColorProfile::Sdr => "SDR",
+                                        ColorProfile::Hdr10 => "HDR10",
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut output.profile,
+                                            ColorProfile::Sdr,
+                                            "SDR · Rec.709",
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        ui.selectable_value(
+                                            &mut output.profile,
+                                            ColorProfile::Hdr10,
+                                            "HDR10 · PQ / Rec.2020",
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    })
+                                    .response
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                egui::ComboBox::from_label("Codec")
+                                    .selected_text(match output.codec {
+                                        Codec::Av1 => "AV1",
+                                        Codec::Hevc => "HEVC",
+                                        Codec::H264 => "H.264",
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut output.codec, Codec::Av1, "AV1")
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        ui.selectable_value(&mut output.codec, Codec::Hevc, "HEVC")
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        if output.profile == ColorProfile::Sdr {
+                                            ui.selectable_value(
+                                                &mut output.codec,
+                                                Codec::H264,
+                                                "H.264",
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if output.profile == ColorProfile::Hdr10
+                                    && output.codec == Codec::H264
+                                {
+                                    output.codec = Codec::Hevc;
+                                }
+                                ui.checkbox(&mut output.gpu, "NVIDIA GPU encoding")
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                ui.horizontal(|ui| {
+                                    let mut q = f64::from(output.quality);
+                                    let slider_w =
+                                        (ui.available_width() - 104.0).clamp(64.0, 120.0);
+                                    if theme::slim_slider(
+                                        ui,
+                                        &mut q,
+                                        0.0,
+                                        51.0,
+                                        false,
+                                        slider_w,
+                                        "Quality",
+                                    )
+                                    .on_hover_text(
+                                        "Lower values preserve more detail and create larger files.",
+                                    )
+                                    .changed()
+                                    {
+                                        output.quality = q.round().clamp(0.0, 51.0) as u32;
+                                    }
+                                    ui.add(egui::DragValue::new(&mut output.quality).range(0..=51));
+                                    ui.label(
+                                        egui::RichText::new("Quality")
+                                            .small()
+                                            .color(theme::SECONDARY),
+                                    );
+                                });
                             }
                         }
-                        if let Some((source_id, interpretation)) = pending_interpretation {
-                            metadata.interpretations.insert(source_id, interpretation);
+
+                        if let (Some(clip), Some(adj), Some(prev)) =
+                            (clip_opt, adjustment, previous_adjustment)
+                            && adj != prev
+                        {
+                            pending_adjustment = Some((clip.id, independent_audio, adj));
                         }
-                        metadata.output = output;
-                        self.metadata(metadata);
-                    }
+
+                        if pending_adjustment.is_some()
+                            || pending_interpretation.is_some()
+                            || output != original_output
+                        {
+                            let mut metadata = self.editor.metadata().clone();
+                            if let Some((clip_id, independent_audio, adjustment)) =
+                                pending_adjustment
+                            {
+                                if independent_audio {
+                                    if let Some(item) = metadata
+                                        .audio_items
+                                        .iter_mut()
+                                        .find(|a| a.clip.id == clip_id)
+                                    {
+                                        item.settings = adjustment;
+                                    }
+                                } else {
+                                    metadata.adjustments.insert(clip_id, adjustment);
+                                }
+                            }
+                            if let Some((source_id, interpretation)) = pending_interpretation {
+                                metadata.interpretations.insert(source_id, interpretation);
+                            }
+                            metadata.output = output;
+                            self.metadata(metadata);
+                        }
+                    });
                 });
+                theme::paint_top_specular(ui.painter(), card.response.rect, 11.0);
             });
     }
     fn preview_key(
@@ -2803,7 +4171,7 @@ impl EditorApp {
     }
     fn preview(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
-            .frame(theme::panel(theme::CANVAS))
+            .frame(theme::canvas_gutter(egui::Margin::same(8)))
             .show(ctx, |ui| {
                 if self.editor.metadata().sources.is_empty() {
                     for key in [
@@ -2817,263 +4185,350 @@ impl EditorApp {
                         self.controls.remove(key);
                     }
                     self.video.layout(0, 0, 1, 1, false);
+                    let card = theme::studio_card_frame(egui::Margin::same(24)).show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        ui.centered_and_justified(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                let (ico_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                                icons::paint(
+                                    ui.painter(),
+                                    ico_r.center(),
+                                    32.0,
+                                    icons::Icon::Film,
+                                    theme::MUTED,
+                                );
+                                ui.label(
+                                    egui::RichText::new("Drop a recording to start editing")
+                                        .font(FontId::new(
+                                            16.0,
+                                            egui::FontFamily::Name("ui-semibold".into()),
+                                        ))
+                                        .color(theme::TEXT),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Or press your Stream Deck quick-clip key to catch a Shadowplay replay.",
+                                    )
+                                    .size(12.8)
+                                    .color(theme::SECONDARY),
+                                );
+                            });
+                        });
+                    });
+                    theme::paint_top_specular(ui.painter(), card.response.rect, 11.0);
                     return;
                 }
 
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let software = ui
-                            .add_enabled_ui(!self.busy, |ui| {
-                                theme::toggle_pill(
-                                    ui,
-                                    &mut self.software_preview,
-                                    "Software preview",
-                                )
-                            })
-                            .inner
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(
-                                "Use CPU-rendered SDR video if native preview has problems.",
-                            );
-                        self.controls.insert("software-preview", software.rect);
-                        if software.changed()
-                            && let Some(tools) = self.tools.clone()
-                        {
-                            self.stepping = None;
-                            if self.playback.take().is_some() {
-                                self.playback = Some(Playback::new(
-                                    tools,
-                                    self.video.handle(),
-                                    self.software_preview,
-                                    ctx.clone(),
-                                ));
-                            }
-                            self.request_key.clear();
-                        }
-                        let status = self
-                            .playback
-                            .as_ref()
-                            .map(|p| p.status())
-                            .unwrap_or_default();
-                        let (mode, detail) = if status.software {
-                            ("SDR", "SDR software preview")
-                        } else if self.hdr_preview
-                            && status.display.as_ref().is_some_and(|d| d.hdr_active)
-                            && status.gamma.as_deref() == Some("pq")
-                        {
-                            ("HDR", "Windows HDR preview")
-                        } else if self.hdr_preview {
-                            ("SDR", "SDR tone-mapped preview")
-                        } else {
-                            ("SDR", "SDR reference preview")
-                        };
-                        let source_id = if self.library_preview {
-                            self.library_selected
-                        } else {
-                            preview_at(self.timeline(), self.editor.metadata(), self.playhead)
-                                .map(|(_, id, _)| id)
-                        };
-                        let hdr_source = self
-                            .editor
-                            .metadata()
-                            .sources
-                            .iter()
-                            .find(|source| Some(source.id) == source_id)
-                            .is_some_and(|source| {
-                                source
-                                    .interpreted(
-                                        self.editor
-                                            .metadata()
-                                            .interpretations
-                                            .get(&source.id)
-                                            .copied()
-                                            .unwrap_or_default(),
+                // Video Stage Card (obsidian matte with subtle rounded frame)
+                let dock_reserve = if ui.available_width() >= 510.0 {
+                    82.0
+                } else {
+                    112.0
+                };
+                let stage_h = (ui.available_height() - dock_reserve - 8.0).max(80.0);
+                let stage_frame = egui::Frame::new()
+                    .fill(Color32::from_rgb(4, 5, 7))
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(egui::CornerRadius::same(11))
+                    .inner_margin(egui::Margin::symmetric(10, 6));
+                let stage = stage_frame.show(ui, |ui| {
+                    ui.set_min_size(Vec2::new(ui.available_width(), stage_h - 12.0));
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let software = ui
+                                .add_enabled_ui(!self.busy, |ui| {
+                                    theme::toggle_pill(
+                                        ui,
+                                        &mut self.software_preview,
+                                        "Software preview",
                                     )
-                                    .hdr()
-                            });
-                        if hdr_source || mode == "HDR" {
-                            egui::Frame::new()
-                                .fill(theme::SURFACE_SUBTLE)
-                                .stroke(Stroke::new(
-                                    1.0,
-                                    if mode == "HDR" {
-                                        theme::SUGGEST
-                                    } else {
-                                        theme::BORDER
-                                    },
-                                ))
-                                .corner_radius(10)
-                                .inner_margin(egui::Margin::symmetric(8, 2))
-                                .show(ui, |ui| {
-                                    ui.label(egui::RichText::new(mode).small().color(
+                                })
+                                .inner
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(
+                                    "Use CPU-rendered SDR video if native preview has problems.",
+                                );
+                            self.controls.insert("software-preview", software.rect);
+                            if software.changed()
+                                && let Some(tools) = self.tools.clone()
+                            {
+                                self.stepping = None;
+                                if self.playback.take().is_some() {
+                                    self.playback = Some(Playback::new(
+                                        tools,
+                                        self.video.handle(),
+                                        self.software_preview,
+                                        ctx.clone(),
+                                    ));
+                                }
+                                self.request_key.clear();
+                            }
+                            let status = self
+                                .playback
+                                .as_ref()
+                                .map(|p| p.status())
+                                .unwrap_or_default();
+                            let (mode, detail) = if status.software {
+                                ("SDR", "SDR software preview")
+                            } else if self.hdr_preview
+                                && status.display.as_ref().is_some_and(|d| d.hdr_active)
+                                && status.gamma.as_deref() == Some("pq")
+                            {
+                                ("HDR", "Windows HDR preview")
+                            } else if self.hdr_preview {
+                                ("SDR", "SDR tone-mapped preview")
+                            } else {
+                                ("SDR", "SDR reference preview")
+                            };
+                            let source_id = if self.library_preview {
+                                self.library_selected
+                            } else {
+                                preview_at(self.timeline(), self.editor.metadata(), self.playhead)
+                                    .map(|(_, id, _)| id)
+                            };
+                            let hdr_source = self
+                                .editor
+                                .metadata()
+                                .sources
+                                .iter()
+                                .find(|source| Some(source.id) == source_id)
+                                .is_some_and(|source| {
+                                    source
+                                        .interpreted(
+                                            self.editor
+                                                .metadata()
+                                                .interpretations
+                                                .get(&source.id)
+                                                .copied()
+                                                .unwrap_or_default(),
+                                        )
+                                        .hdr()
+                                });
+                            if hdr_source || mode == "HDR" {
+                                egui::Frame::new()
+                                    .fill(theme::SURFACE_SUBTLE)
+                                    .stroke(Stroke::new(
+                                        1.0,
                                         if mode == "HDR" {
                                             theme::SUGGEST
                                         } else {
-                                            theme::SECONDARY
+                                            theme::BORDER
                                         },
                                     ))
-                                    .on_hover_text(detail);
-                                });
-                        }
+                                    .corner_radius(10)
+                                    .inner_margin(egui::Margin::symmetric(8, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(egui::RichText::new(mode).small().color(
+                                            if mode == "HDR" {
+                                                theme::SUGGEST
+                                            } else {
+                                                theme::SECONDARY
+                                            },
+                                        ))
+                                        .on_hover_text(detail);
+                                    });
+                            }
+                        });
                     });
-                });
-                let available = Vec2::new(
-                    ui.available_width(),
-                    (ui.available_height() - 104.0).max(1.0),
-                );
-                let (viewport, _) = ui.allocate_exact_size(available, Sense::hover());
-                let output = self.preview_output();
-                let aspect = output.width as f32 / output.height as f32;
-                let width = available.x.min(available.y * aspect);
-                let rect =
-                    Rect::from_center_size(viewport.center(), Vec2::new(width, width / aspect));
-                self.controls.insert("preview", rect);
-                self.controls.insert("preview-viewport", viewport);
-                ui.painter().rect_filled(rect, 4.0, Color32::BLACK);
-                let status = self
-                    .playback
-                    .as_ref()
-                    .map(|p| p.status())
-                    .unwrap_or_default();
-                let mapped = if self.library_preview {
-                    self.library_selected.map(|source| (ClipId(0), source, 0.0))
-                } else {
-                    preview_at(self.timeline(), self.editor.metadata(), self.playhead)
-                };
-                let has_source = mapped.is_some();
-                let preview_output = crate::playback::preview_output(
-                    self.preview_output(),
-                    rect.width() * ctx.pixels_per_point(),
-                    rect.height() * ctx.pixels_per_point(),
-                    self.software_preview || status.software,
-                );
-                let hdr_preview = self.hdr_preview
-                    && self.editor.metadata().output.profile == ColorProfile::Hdr10
-                    && !status.software
-                    && status.display.as_ref().is_some_and(|d| d.hdr_active);
-                let expected_key = self.preview_key(mapped, &preview_output, hdr_preview);
-                let visible = has_source
-                    && status.presentation_key.as_ref() == Some(&expected_key)
-                    && status.error.is_none()
-                    && self.startup_recovery.is_none();
-                let visible = visible && self.relink.is_none() && !self.quick_clip.open;
-                let scale = ctx.pixels_per_point();
-                self.video.layout(
-                    (rect.left() * scale).round() as i32,
-                    (rect.top() * scale).round() as i32,
-                    (rect.width() * scale).round() as i32,
-                    (rect.height() * scale).round() as i32,
-                    visible
-                        && !status.software
-                        && thumbnails::drag_bounds(ctx).is_none_or(|drag| !drag.intersects(rect)),
-                );
-                if visible && status.software {
-                    if let Some(frame) = status.frame {
-                        if self
-                            .preview_frame
-                            .as_ref()
-                            .is_none_or(|previous| !Arc::ptr_eq(previous, &frame))
-                        {
-                            let mut rgb = Vec::with_capacity(frame.width * frame.height * 3);
-                            for row in frame.pixels.chunks(frame.stride).take(frame.height) {
-                                for pixel in row[..frame.width * 4].chunks_exact(4) {
-                                    rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
-                                }
-                            }
-                            let image =
-                                egui::ColorImage::from_rgb([frame.width, frame.height], &rgb);
-                            if let Some(texture) = &mut self.preview_texture {
-                                texture.set(image, egui::TextureOptions::LINEAR);
-                            } else {
-                                self.preview_texture = Some(ctx.load_texture(
-                                    "software-preview",
-                                    image,
-                                    egui::TextureOptions::LINEAR,
-                                ));
-                            }
-                            self.preview_frame = Some(frame);
-                        }
-                        if let Some(texture) = &self.preview_texture {
-                            ui.painter().image(
-                                texture.id(),
-                                rect,
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        }
-                    }
-                } else if !visible && has_source && !ctx.is_popup_open() {
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        "Preparing preview…",
-                        FontId::proportional(19.0),
-                        theme::SECONDARY,
+                    let available = Vec2::new(
+                        ui.available_width(),
+                        (stage_h - 44.0).max(1.0),
                     );
-                }
-                let duration = self.preview_duration();
-                let mut position = self.playhead;
-                let slider_width = ui.spacing().slider_width;
-                ui.spacing_mut().slider_width = ui.available_width() - 16.0;
-                let scrubber = preview_scrubber(ui, &mut position, duration);
-                ui.spacing_mut().slider_width = slider_width;
-                self.controls.insert("scrubber", scrubber.rect);
-                if !self.ignore_scrub_until_release
-                    && (scrubber.drag_started()
-                        || scrubber.is_pointer_button_down_on()
-                        || scrubber.changed())
-                {
-                    self.begin_scrub(1);
-                    if position != self.playhead {
-                        self.seek(position);
+                    let (viewport, _) = ui.allocate_exact_size(available, Sense::hover());
+                    let output = self.preview_output();
+                    let aspect = output.width as f32 / output.height as f32;
+                    let width = available.x.min(available.y * aspect);
+                    let rect = Rect::from_center_size(
+                        viewport.center(),
+                        Vec2::new(width, width / aspect),
+                    );
+                    self.controls.insert("preview", rect);
+                    self.controls.insert("preview-viewport", viewport);
+                    ui.painter().rect_filled(rect, 5.0, Color32::BLACK);
+                    let status = self
+                        .playback
+                        .as_ref()
+                        .map(|p| p.status())
+                        .unwrap_or_default();
+                    let mapped = if self.library_preview {
+                        self.library_selected.map(|source| (ClipId(0), source, 0.0))
+                    } else {
+                        preview_at(self.timeline(), self.editor.metadata(), self.playhead)
+                    };
+                    let has_source = mapped.is_some();
+                    let preview_output = crate::playback::preview_output(
+                        self.preview_output(),
+                        rect.width() * ctx.pixels_per_point(),
+                        rect.height() * ctx.pixels_per_point(),
+                        self.software_preview || status.software,
+                    );
+                    let hdr_preview = self.hdr_preview
+                        && self.editor.metadata().output.profile == ColorProfile::Hdr10
+                        && !status.software
+                        && status.display.as_ref().is_some_and(|d| d.hdr_active);
+                    let expected_key = self.preview_key(mapped, &preview_output, hdr_preview);
+                    let visible = has_source
+                        && status.presentation_key.as_ref() == Some(&expected_key)
+                        && status.error.is_none()
+                        && self.startup_recovery.is_none();
+                    let visible = visible && self.relink.is_none() && !self.quick_clip.open;
+                    let scale = ctx.pixels_per_point();
+                    self.video.layout(
+                        (rect.left() * scale).round() as i32,
+                        (rect.top() * scale).round() as i32,
+                        (rect.width() * scale).round() as i32,
+                        (rect.height() * scale).round() as i32,
+                        visible
+                            && !status.software
+                            && thumbnails::drag_bounds(ctx)
+                                .is_none_or(|drag| !drag.intersects(rect)),
+                    );
+                    if visible && status.software {
+                        if let Some(frame) = status.frame {
+                            if self
+                                .preview_frame
+                                .as_ref()
+                                .is_none_or(|previous| !Arc::ptr_eq(previous, &frame))
+                            {
+                                let mut rgb = Vec::with_capacity(frame.width * frame.height * 3);
+                                for row in frame.pixels.chunks(frame.stride).take(frame.height) {
+                                    for pixel in row[..frame.width * 4].chunks_exact(4) {
+                                        rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+                                    }
+                                }
+                                let image =
+                                    egui::ColorImage::from_rgb([frame.width, frame.height], &rgb);
+                                if let Some(texture) = &mut self.preview_texture {
+                                    texture.set(image, egui::TextureOptions::LINEAR);
+                                } else {
+                                    self.preview_texture = Some(ctx.load_texture(
+                                        "software-preview",
+                                        image,
+                                        egui::TextureOptions::LINEAR,
+                                    ));
+                                }
+                                self.preview_frame = Some(frame);
+                            }
+                            if let Some(texture) = &self.preview_texture {
+                                ui.painter().image(
+                                    texture.id(),
+                                    rect,
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                            }
+                        }
+                    } else if !visible && has_source && !ctx.is_popup_open() {
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            "Preparing preview…",
+                            FontId::proportional(16.0),
+                            theme::SECONDARY,
+                        );
                     }
-                }
-                if self.scrub.as_ref().is_some_and(|s| s.owner == 1)
-                    && !ui.input(|i| i.pointer.primary_down())
-                {
-                    self.end_scrub(None);
-                }
-                let wide = ui.available_width() >= 570.0;
-                if wide {
-                    ui.columns(3, |columns| {
-                        columns[0].with_layout(
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                self.transport_time(ui, duration);
-                            },
-                        );
-                        columns[1].with_layout(
-                            egui::Layout::left_to_right(egui::Align::Center)
-                                .with_main_align(egui::Align::Center),
-                            |ui| {
-                                self.transport_buttons(ui);
-                            },
-                        );
-                        columns[2].with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                Self::preview_volume(ui, &mut self.volume);
-                            },
-                        );
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        self.transport_buttons(ui);
-                        self.transport_time(ui, duration);
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        Self::preview_volume(ui, &mut self.volume);
-                    });
-                }
+                });
+                theme::paint_top_specular(ui.painter(), stage.response.rect, 11.0);
+
+                ui.add_space(7.0);
+
+                // Floating Transport Dock Card
+                let dock = theme::studio_card_frame(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    let duration = self.preview_duration();
+                    let mut position = self.playhead;
+                    let slider_width = ui.spacing().slider_width;
+                    ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+                    let scrubber = preview_scrubber(ui, &mut position, duration);
+                    ui.spacing_mut().slider_width = slider_width;
+                    self.controls.insert("scrubber", scrubber.rect);
+                    if !self.ignore_scrub_until_release
+                        && (scrubber.drag_started()
+                            || scrubber.is_pointer_button_down_on()
+                            || scrubber.changed())
+                    {
+                        self.begin_scrub(1);
+                        if position != self.playhead {
+                            self.seek(position);
+                        }
+                    }
+                    if self.scrub.as_ref().is_some_and(|s| s.owner == 1)
+                        && !ui.input(|i| i.pointer.primary_down())
+                    {
+                        self.end_scrub(None);
+                    }
+                    let wide = ui.available_width() >= 480.0;
+                    if wide {
+                        ui.columns(3, |columns| {
+                            columns[0].with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    self.transport_time(ui, duration);
+                                },
+                            );
+                            columns[1].with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center)
+                                    .with_main_align(egui::Align::Center),
+                                |ui| {
+                                    self.transport_buttons(ui);
+                                },
+                            );
+                            columns[2].with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    Self::preview_volume(ui, &mut self.volume);
+                                },
+                            );
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            self.transport_buttons(ui);
+                            self.transport_time(ui, duration);
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            Self::preview_volume(ui, &mut self.volume);
+                        });
+                    }
+                });
+                theme::paint_top_specular(ui.painter(), dock.response.rect, 11.0);
             });
     }
     fn transport_time(&mut self, ui: &mut egui::Ui, duration: f64) {
-        let response = ui.label(
-            egui::RichText::new(format!("{} / {}", time(self.playhead), time(duration)))
-                .monospace()
-                .size(13.0)
-                .color(theme::TEXT),
+        let ms = (self.playhead.max(0.0) * 1000.0).round() as u64;
+        let main = format!("{:02}:{:02}", ms / 60000, ms / 1000 % 60);
+        let frac = format!(".{:03}", ms % 1000);
+        let total = format!(" / {}", time(duration));
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            &main,
+            0.0,
+            egui::TextFormat {
+                font_id: FontId::monospace(13.0),
+                color: theme::TEXT,
+                ..Default::default()
+            },
         );
+        job.append(
+            &frac,
+            0.0,
+            egui::TextFormat {
+                font_id: FontId::monospace(12.0),
+                color: theme::MUTED,
+                ..Default::default()
+            },
+        );
+        job.append(
+            &total,
+            0.0,
+            egui::TextFormat {
+                font_id: FontId::monospace(12.0),
+                color: theme::MUTED,
+                ..Default::default()
+            },
+        );
+        let response = ui.label(job);
         self.controls.insert("position-label", response.rect);
     }
     fn transport_buttons(&mut self, ui: &mut egui::Ui) {
@@ -3108,11 +4563,28 @@ impl EditorApp {
     }
     fn preview_volume(ui: &mut egui::Ui, volume: &mut f64) {
         theme::slim_slider(ui, volume, 0.0, 100.0, false, 84.0, "Volume");
-        ui.label(
-            egui::RichText::new("Volume")
-                .small()
-                .color(theme::SECONDARY),
-        );
+        let vol_icon = if *volume <= 0.5 {
+            icons::Icon::VolumeMuted
+        } else if *volume < 50.0 {
+            icons::Icon::VolumeLow
+        } else {
+            icons::Icon::VolumeHigh
+        };
+        if theme::icon_button(
+            ui,
+            vol_icon,
+            if *volume <= 0.5 {
+                "Unmute preview"
+            } else {
+                "Mute preview"
+            },
+            theme::ButtonTone::Ghost,
+            24.0,
+        )
+        .clicked()
+        {
+            *volume = if *volume <= 0.5 { 70.0 } else { 0.0 };
+        }
     }
     fn playback(&mut self, ctx: &egui::Context) {
         if let Some(warning) = self
@@ -3648,17 +5120,155 @@ impl eframe::App for EditorApp {
             self.playback(ctx);
         }
         self.quick_clip_modal(ctx);
+        // Subtle fade-up toast pill anchored near the bottom of the preview stage.
+        if let Some((text, created)) = self.toast.clone() {
+            let age = created.elapsed().as_secs_f32();
+            let total = 2.8_f32;
+            if age >= total {
+                self.toast = None;
+            } else {
+                let alpha = if age < 0.18 {
+                    age / 0.18
+                } else if age > total - 0.32 {
+                    ((total - age) / 0.32).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                if let Some(preview_rect) = self.controls.get("preview").copied() {
+                    let lift = (1.0 - alpha) * 6.0;
+                    egui::Area::new(egui::Id::new("studio-toast"))
+                        .order(egui::Order::Foreground)
+                        .interactable(false)
+                        .pivot(Align2::CENTER_BOTTOM)
+                        .fixed_pos(Pos2::new(
+                            preview_rect.center().x,
+                            preview_rect.bottom() - 14.0 + lift,
+                        ))
+                        .show(ctx, |ui| {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(
+                                    18,
+                                    21,
+                                    28,
+                                    (238.0 * alpha) as u8,
+                                ))
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    theme::SUGGEST.gamma_multiply(0.55 * alpha),
+                                ))
+                                .corner_radius(egui::CornerRadius::same(16))
+                                .inner_margin(egui::Margin::symmetric(12, 6))
+                                .shadow(egui::Shadow {
+                                    offset: [0, 6],
+                                    blur: 18,
+                                    spread: 0,
+                                    color: Color32::from_black_alpha((120.0 * alpha) as u8),
+                                })
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let (r, _) = ui
+                                            .allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                        icons::paint(
+                                            ui.painter(),
+                                            r.center(),
+                                            12.0,
+                                            icons::Icon::Sparkle,
+                                            theme::SUGGEST.gamma_multiply(alpha),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(&text)
+                                                .size(12.2)
+                                                .color(theme::TEXT.gamma_multiply(alpha)),
+                                        );
+                                    });
+                                });
+                        });
+                }
+                ctx.request_repaint_after(Duration::from_millis(
+                    if age < 0.22 || age > total - 0.36 {
+                        16
+                    } else {
+                        120
+                    },
+                ));
+            }
+        }
         if let Some((path, missing, mut replacements)) = self.relink.take() {
             let mut keep = true;
             let mut load = false;
-            egui::Modal::new(egui::Id::new("relink")).show(ctx,|ui|{
-                ui.heading("Locate missing recordings");
-                let index=replacements.len();ui.label(format!("Recording {} of {}",index+1,missing.len()));ui.label(&missing[index]);
-                ui.horizontal(|ui|{
-                    if ui.add(theme::button("Locate recording…")).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Choose the same original recording in its new location. The current project stays open until all recordings pass validation.").clicked(){match platform_windows::choose_files(self.owner,false,false){Ok(paths)=>{if let Some(replacement)=paths.into_iter().next(){replacements.push((missing[index].clone(),replacement));if replacements.len()==missing.len(){keep=false;load=true;}}},Err(e)=>self.fail(e)}}
-                    if ui.add(theme::button("Cancel")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked(){keep=false;}
+            let modal = egui::Modal::new(egui::Id::new("relink"))
+                .frame(theme::modal_card_frame())
+                .backdrop_color(Color32::from_black_alpha(175));
+            let resp = modal.show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(
+                    egui::RichText::new("Locate Missing Recordings")
+                        .font(FontId::new(15.5, egui::FontFamily::Name("ui-semibold".into())))
+                        .color(theme::TEXT),
+                );
+                let index = replacements.len();
+                ui.label(
+                    egui::RichText::new(format!("Recording {} of {}", index + 1, missing.len()))
+                        .size(12.2)
+                        .color(theme::SECONDARY),
+                );
+                egui::Frame::new()
+                    .fill(theme::RAIL)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(&missing[index]).monospace().size(12.0).color(theme::TEXT));
+                    });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if theme::studio_button(
+                        ui,
+                        theme::ButtonTone::Primary,
+                        Some(icons::Icon::Folder),
+                        None,
+                        "Locate recording…",
+                        Vec2::new(156.0, 30.0),
+                        30.0,
+                    )
+                    .on_hover_text("Choose the same original recording in its new location. The current project stays open until all recordings pass validation.")
+                    .clicked()
+                    {
+                        match platform_windows::choose_files(self.owner, false, false) {
+                            Ok(paths) => {
+                                if let Some(replacement) = paths.into_iter().next() {
+                                    replacements.push((missing[index].clone(), replacement));
+                                    if replacements.len() == missing.len() {
+                                        keep = false;
+                                        load = true;
+                                    }
+                                }
+                            }
+                            Err(e) => self.fail(e),
+                        }
+                    }
+                    if theme::studio_button(
+                        ui,
+                        theme::ButtonTone::Ghost,
+                        None,
+                        None,
+                        "Cancel",
+                        Vec2::new(68.0, 30.0),
+                        30.0,
+                    )
+                    .clicked()
+                    {
+                        keep = false;
+                    }
                 });
             });
+            theme::paint_top_specular(
+                &ctx.layer_painter(resp.response.layer_id),
+                resp.response.rect,
+                14.0,
+            );
             if load {
                 self.open_relinked(path, replacements);
             } else if keep {
@@ -3715,13 +5325,39 @@ impl eframe::App for EditorApp {
             }
         }
         if self.startup_recovery.is_some() && self.tools.is_some() && !self.busy {
-            egui::Modal::new(egui::Id::new("recovery")).show(ctx, |ui| {
-                ui.heading("Recover unsaved project");
+            let modal = egui::Modal::new(egui::Id::new("recovery"))
+                .frame(theme::modal_card_frame())
+                .backdrop_color(Color32::from_black_alpha(175));
+            let resp = modal.show(ctx, |ui| {
+                ui.set_max_width(380.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(
+                    egui::RichText::new("Recover Unsaved Project")
+                        .font(FontId::new(
+                            15.5,
+                            egui::FontFamily::Name("ui-semibold".into()),
+                        ))
+                        .color(theme::TEXT),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "An unsaved session from a previous run is ready to restore.",
+                    )
+                    .size(12.4)
+                    .color(theme::SECONDARY),
+                );
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(theme::button("Recover"))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
+                    if theme::studio_button(
+                        ui,
+                        theme::ButtonTone::Primary,
+                        None,
+                        None,
+                        "Recover",
+                        Vec2::new(96.0, 30.0),
+                        30.0,
+                    )
+                    .clicked()
                         && self.discard()
                         && let Some(claim) = self.startup_recovery.take()
                     {
@@ -3729,16 +5365,27 @@ impl eframe::App for EditorApp {
                         self.restoring = Some(claim);
                         self.open_relinked(path, Vec::new());
                     }
-                    if ui
-                        .add(theme::button("Discard recovery"))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
+                    if theme::studio_button(
+                        ui,
+                        theme::ButtonTone::Soft,
+                        None,
+                        None,
+                        "Discard recovery",
+                        Vec2::new(132.0, 30.0),
+                        30.0,
+                    )
+                    .clicked()
                         && let Some(claim) = self.startup_recovery.take()
                     {
                         claim.discard();
                     }
                 });
             });
+            theme::paint_top_specular(
+                &ctx.layer_painter(resp.response.layer_id),
+                resp.response.rect,
+                14.0,
+            );
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.close_approved {
             if self.busy {
@@ -3984,11 +5631,13 @@ fn trim_input(
     label: egui::Id,
 ) -> egui::Response {
     let original = *value;
+    let w = ui.available_width().clamp(72.0, 128.0);
     ui.push_id(id, |ui| {
-        ui.visuals_mut().button_frame = true;
-        ui.visuals_mut().widgets.inactive.weak_bg_fill = theme::SURFACE;
+        ui.visuals_mut().button_frame = false;
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        ui.visuals_mut().widgets.hovered.weak_bg_fill = theme::SURFACE_SUBTLE;
         ui.add_sized(
-            Vec2::new(132.0, 32.0),
+            Vec2::new(w, 22.0),
             egui::DragValue::new(value)
                 .speed(0.01)
                 .fixed_decimals(3)

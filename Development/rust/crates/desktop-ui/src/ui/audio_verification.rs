@@ -315,7 +315,7 @@ impl EditorApp {
                 }
                 let volume = self.controls["audio-volume"];
                 test.pointer(
-                    Pos2::new(volume.left() + 70.0, volume.center().y),
+                    Pos2::new(volume.right() - 10.0, volume.center().y),
                     Some(true),
                 );
                 test.phase = 237;
@@ -323,7 +323,7 @@ impl EditorApp {
             237 => {
                 let volume = self.controls["audio-volume"];
                 test.pointer(
-                    Pos2::new(volume.left() + 70.0, volume.center().y),
+                    Pos2::new(volume.right() - 10.0, volume.center().y),
                     Some(false),
                 );
                 test.phase = 238;
@@ -483,6 +483,8 @@ impl EditorApp {
                         self.playing = false;
                         self.editor = test.audio_original.take().unwrap().editor()?;
                         self.selected_audio = None;
+                        self.inspector_tab = 0;
+                        self.settings = false;
                         self.audio_preview = None;
                         self.audio_drag = None;
                         drop(self.audio_playback.take());

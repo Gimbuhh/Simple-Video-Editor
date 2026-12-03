@@ -1,43 +1,99 @@
 use super::*;
 
-// Color-neutral studio charcoal palette so surrounding chrome never biases
-// perceived SDR/HDR video color while preserving >= 4.5:1 text contrast.
-pub(super) const CANVAS: Color32 = Color32::from_rgb(11, 12, 14);
-pub(super) const PANEL: Color32 = Color32::from_rgb(20, 21, 24);
-pub(super) const RAIL: Color32 = Color32::from_rgb(16, 17, 20);
-pub(super) const SURFACE: Color32 = Color32::from_rgb(29, 31, 36);
-pub(super) const SURFACE_SUBTLE: Color32 = Color32::from_rgb(24, 26, 30);
-pub(super) const HOVER: Color32 = Color32::from_rgb(40, 43, 50);
-pub(super) const BORDER: Color32 = Color32::from_rgb(43, 46, 54);
-pub(super) const BORDER_STRONG: Color32 = Color32::from_rgb(62, 67, 79);
-pub(super) const TEXT: Color32 = Color32::from_rgb(240, 242, 245);
-pub(super) const SECONDARY: Color32 = Color32::from_rgb(158, 166, 178);
-pub(super) const MUTED: Color32 = Color32::from_rgb(112, 120, 134);
-pub(super) const ACCENT: Color32 = Color32::from_rgb(77, 155, 255);
+// Color-neutral Studio Craft obsidian palette so surrounding chrome never
+// biases perceived SDR/HDR video color while preserving >= 4.5:1 text contrast.
+pub(super) const CANVAS: Color32 = Color32::from_rgb(7, 8, 11);
+pub(super) const PANEL: Color32 = Color32::from_rgb(18, 20, 26);
+pub(super) const RAIL: Color32 = Color32::from_rgb(12, 14, 18);
+pub(super) const SURFACE: Color32 = Color32::from_rgb(26, 29, 37);
+pub(super) const SURFACE_SUBTLE: Color32 = Color32::from_rgb(21, 24, 31);
+pub(super) const HOVER: Color32 = Color32::from_rgb(36, 40, 51);
+pub(super) const BORDER: Color32 = Color32::from_rgb(35, 39, 48);
+pub(super) const BORDER_STRONG: Color32 = Color32::from_rgb(56, 62, 76);
+pub(super) const BORDER_TOP: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 20);
+pub(super) const TEXT: Color32 = Color32::from_rgb(242, 244, 248);
+pub(super) const SECONDARY: Color32 = Color32::from_rgb(154, 163, 178);
+pub(super) const MUTED: Color32 = Color32::from_rgb(102, 111, 128);
+pub(super) const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
+pub(super) const ACCENT_SOFT: Color32 = Color32::from_rgb(96, 165, 250);
 pub(super) const PRIMARY: Color32 = Color32::from_rgb(37, 99, 235);
-pub(super) const PRIMARY_HOVER: Color32 = Color32::from_rgb(52, 114, 248);
-pub(super) const SELECTED: Color32 = Color32::from_rgb(26, 38, 56);
-pub(super) const AUDIO: Color32 = Color32::from_rgb(22, 26, 32);
-pub(super) const WAVE: Color32 = Color32::from_rgb(111, 163, 232);
-pub(super) const SUGGEST: Color32 = Color32::from_rgb(230, 169, 58);
-pub(super) const SUGGEST_SURFACE: Color32 = Color32::from_rgb(43, 36, 22);
-pub(super) const PLAYHEAD: Color32 = Color32::from_rgb(235, 240, 248);
+pub(super) const PRIMARY_TOP: Color32 = Color32::from_rgb(59, 130, 246);
+pub(super) const PRIMARY_HOVER: Color32 = Color32::from_rgb(79, 143, 248);
+pub(super) const SELECTED: Color32 = Color32::from_rgb(24, 35, 54);
+pub(super) const AUDIO: Color32 = Color32::from_rgb(16, 22, 33);
+pub(super) const WAVE: Color32 = Color32::from_rgb(107, 168, 245);
+pub(super) const SUGGEST: Color32 = Color32::from_rgb(245, 166, 35);
+pub(super) const SUGGEST_TEXT: Color32 = Color32::from_rgb(252, 211, 141);
+pub(super) const SUGGEST_SURFACE: Color32 = Color32::from_rgb(42, 32, 16);
+pub(super) const SUCCESS: Color32 = Color32::from_rgb(74, 222, 128);
+pub(super) const SUCCESS_SURFACE: Color32 = Color32::from_rgb(16, 38, 25);
+pub(super) const PLAYHEAD: Color32 = Color32::from_rgb(244, 246, 250);
 
-pub(super) fn panel(color: Color32) -> egui::Frame {
-    egui::Frame::new().fill(color).inner_margin(12)
+pub(super) fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix =
+        |x: u8, y: u8| -> u8 { (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8 };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
 }
 
-pub(super) fn panel_bordered(color: Color32) -> egui::Frame {
+/// Outer obsidian gutter wrapper for SidePanel / TopBottomPanel so inner
+/// `studio_card` surfaces float cleanly with rounded corners and soft depth.
+pub(super) fn canvas_gutter(margin: egui::Margin) -> egui::Frame {
+    egui::Frame::new().fill(CANVAS).inner_margin(margin)
+}
+
+/// Floating Studio Craft card with rounded corners, subtle hairline border,
+/// and soft elevation shadow.
+pub(super) fn studio_card_frame(padding: egui::Margin) -> egui::Frame {
     egui::Frame::new()
-        .fill(color)
+        .fill(PANEL)
         .stroke(Stroke::new(1.0, BORDER))
-        .inner_margin(12)
+        .corner_radius(egui::CornerRadius::same(11))
+        .inner_margin(padding)
+        .shadow(egui::Shadow {
+            offset: [0, 3],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(72),
+        })
+}
+
+/// Modal card frame matching Studio Craft dialogs.
+pub(super) fn modal_card_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0, BORDER_STRONG))
+        .corner_radius(egui::CornerRadius::same(14))
+        .inner_margin(egui::Margin::symmetric(20, 18))
+        .shadow(egui::Shadow {
+            offset: [0, 14],
+            blur: 36,
+            spread: 0,
+            color: Color32::from_black_alpha(160),
+        })
+}
+
+/// Paints a crisp 1 px top-edge specular highlight across a rounded card.
+pub(super) fn paint_top_specular(painter: &egui::Painter, rect: Rect, radius: f32) {
+    let inset = radius.min(rect.width() * 0.45);
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + inset, rect.top() + 0.5),
+            Pos2::new(rect.right() - inset, rect.top() + 0.5),
+        ],
+        Stroke::new(1.0, BORDER_TOP),
+    );
 }
 
 pub(super) fn top_bar_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL)
-        .inner_margin(egui::Margin::symmetric(12, 8))
+        .inner_margin(egui::Margin::symmetric(12, 7))
 }
 
 pub(super) fn configure(ctx: &egui::Context) {
@@ -95,24 +151,24 @@ pub(super) fn configure(ctx: &egui::Context) {
     style.spacing.slider_rail_height = 4.0;
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = PANEL;
-    visuals.window_fill = SURFACE;
+    visuals.window_fill = PANEL;
     visuals.window_stroke = Stroke::new(1.0, BORDER_STRONG);
-    visuals.window_corner_radius = egui::CornerRadius::same(8);
-    visuals.menu_corner_radius = egui::CornerRadius::same(7);
-    visuals.extreme_bg_color = CANVAS;
-    visuals.text_edit_bg_color = Some(SURFACE_SUBTLE);
+    visuals.window_corner_radius = egui::CornerRadius::same(12);
+    visuals.menu_corner_radius = egui::CornerRadius::same(10);
+    visuals.extreme_bg_color = RAIL;
+    visuals.text_edit_bg_color = Some(RAIL);
     visuals.weak_text_color = Some(SECONDARY);
     visuals.selection.bg_fill = SELECTED;
     visuals.selection.stroke = Stroke::new(1.25, ACCENT);
     visuals.hyperlink_color = ACCENT;
     visuals.button_frame = true;
     visuals.collapsing_header_frame = false;
-    visuals.disabled_alpha = 0.45;
+    visuals.disabled_alpha = 0.42;
     visuals.popup_shadow = egui::Shadow {
-        offset: [0, 6],
-        blur: 16,
+        offset: [0, 8],
+        blur: 24,
         spread: 0,
-        color: Color32::from_black_alpha(120),
+        color: Color32::from_black_alpha(150),
     };
     for widget in [
         &mut visuals.widgets.noninteractive,
@@ -125,13 +181,13 @@ pub(super) fn configure(ctx: &egui::Context) {
         widget.weak_bg_fill = SURFACE_SUBTLE;
         widget.bg_stroke = Stroke::new(1.0, BORDER);
         widget.fg_stroke = Stroke::new(1.0, TEXT);
-        widget.corner_radius = egui::CornerRadius::same(6);
+        widget.corner_radius = egui::CornerRadius::same(7);
         widget.expansion = 0.0;
     }
     visuals.widgets.noninteractive.bg_fill = PANEL;
     visuals.widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
     visuals.widgets.hovered.weak_bg_fill = HOVER;
     visuals.widgets.hovered.bg_fill = HOVER;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
@@ -147,6 +203,7 @@ pub(super) fn configure(ctx: &egui::Context) {
 
 // Center the painted glyphs, not the font's advance/line box. Font bearings
 // and unused ascent/descent otherwise make a mathematically centered label drift.
+#[cfg(test)]
 pub(super) struct ActionButton {
     text: egui::WidgetText,
     fill: Option<Color32>,
@@ -155,6 +212,7 @@ pub(super) struct ActionButton {
     min_size: Vec2,
     row_baseline: bool,
 }
+#[cfg(test)]
 pub(super) fn button(text: impl Into<egui::WidgetText>) -> ActionButton {
     ActionButton {
         text: text.into(),
@@ -166,6 +224,7 @@ pub(super) fn button(text: impl Into<egui::WidgetText>) -> ActionButton {
     }
 }
 /// Inline text actions share the same line metrics as adjacent labels.
+#[cfg(test)]
 pub(super) fn row_button(text: impl Into<egui::WidgetText>) -> ActionButton {
     ActionButton {
         row_baseline: true,
@@ -194,6 +253,7 @@ pub(super) fn action_row<R>(
     })
     .inner
 }
+#[cfg(test)]
 impl ActionButton {
     pub(super) fn fill(mut self, fill: Color32) -> Self {
         self.fill = Some(fill);
@@ -204,15 +264,12 @@ impl ActionButton {
         self.frame = Some(true);
         self
     }
-    pub(super) fn frame(mut self, frame: bool) -> Self {
-        self.frame = Some(frame);
-        self
-    }
     pub(super) fn min_size(mut self, size: Vec2) -> Self {
         self.min_size = size;
         self
     }
 }
+#[cfg(test)]
 impl egui::Widget for ActionButton {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         let padding = if self.frame.unwrap_or(ui.visuals().button_frame) {
@@ -245,6 +302,7 @@ impl egui::Widget for ActionButton {
     }
 }
 
+#[cfg(test)]
 pub(super) fn menu_button<R>(
     ui: &mut egui::Ui,
     text: impl Into<egui::WidgetText>,
@@ -262,6 +320,7 @@ pub(super) fn menu_button<R>(
     menu
 }
 
+#[cfg(test)]
 fn paint_button_label(
     ui: &egui::Ui,
     response: &egui::Response,
@@ -321,24 +380,24 @@ pub(super) fn toggle_pill(ui: &mut egui::Ui, checked: &mut bool, label: &str) ->
     });
     if ui.is_rect_visible(rect) {
         let enabled = ui.is_enabled();
-        let fill = if *checked {
-            if response.hovered() {
-                Color32::from_rgb(33, 49, 72)
-            } else {
-                SELECTED
-            }
-        } else if response.hovered() {
-            HOVER
-        } else {
-            SURFACE_SUBTLE
-        };
-        let border = if *checked {
-            ACCENT.gamma_multiply(if enabled { 0.85 } else { 0.45 })
-        } else if response.hovered() {
-            BORDER_STRONG
-        } else {
-            BORDER
-        };
+        let hover_t = ui.ctx().animate_bool_with_time(
+            response.id.with("pill-hover"),
+            response.hovered() && enabled,
+            0.12,
+        );
+        let checked_t =
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("pill-checked"), *checked, 0.14);
+        let fill = lerp_color(
+            lerp_color(Color32::TRANSPARENT, HOVER, hover_t * 0.85),
+            lerp_color(SELECTED, Color32::from_rgb(33, 49, 72), hover_t),
+            checked_t,
+        );
+        let border = lerp_color(
+            lerp_color(BORDER.gamma_multiply(0.7), BORDER_STRONG, hover_t),
+            ACCENT.gamma_multiply(if enabled { 0.85 } else { 0.45 }),
+            checked_t,
+        );
         let painter = ui.painter();
         painter.rect(
             rect,
@@ -355,14 +414,20 @@ pub(super) fn toggle_pill(ui: &mut egui::Ui, checked: &mut bool, label: &str) ->
                 ACCENT.gamma_multiply(if enabled { 1.0 } else { 0.5 }),
             );
         } else {
-            painter.circle_stroke(dot_center, 3.25, Stroke::new(1.25, MUTED));
+            painter.circle_filled(
+                dot_center,
+                3.0,
+                lerp_color(
+                    SUCCESS.gamma_multiply(0.85),
+                    MUTED,
+                    if enabled { 0.0 } else { 1.0 },
+                ),
+            );
         }
         let text_color = if !enabled {
             MUTED
-        } else if *checked {
-            TEXT
         } else {
-            SECONDARY
+            lerp_color(SECONDARY, TEXT, checked_t.max(hover_t * 0.7))
         };
         let text_origin = Pos2::new(
             rect.left() + pad.x + dot_space,
@@ -371,6 +436,399 @@ pub(super) fn toggle_pill(ui: &mut egui::Ui, checked: &mut bool, label: &str) ->
         painter.galley(text_origin, galley, text_color);
     }
     response
+}
+
+/// Visual tone for Studio Craft interactive buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ButtonTone {
+    Ghost,
+    Soft,
+    Primary,
+    Amber,
+    AmberSolid,
+}
+
+/// Optically centered Studio Craft button with optional crisp vector icon and
+/// smooth event-driven hover interpolation (settles back to 0% idle CPU).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn studio_button(
+    ui: &mut egui::Ui,
+    tone: ButtonTone,
+    icon: Option<icons::Icon>,
+    trailing_icon: Option<icons::Icon>,
+    label: &str,
+    min_size: Vec2,
+    height: f32,
+) -> egui::Response {
+    let text_style = if height <= 24.0 {
+        egui::TextStyle::Small
+    } else {
+        egui::TextStyle::Button
+    };
+    let galley = if label.is_empty() {
+        None
+    } else {
+        Some(egui::WidgetText::from(label).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            text_style,
+        ))
+    };
+    let icon_size = if height <= 24.0 { 11.5 } else { 13.5 };
+    let pad_x = if label.is_empty() {
+        0.0
+    } else if height <= 24.0 {
+        9.0
+    } else {
+        11.0
+    };
+    let gap = 6.0;
+    let mut content_w = galley.as_ref().map_or(0.0, |g| g.size().x);
+    if icon.is_some() {
+        content_w += icon_size + if galley.is_some() { gap } else { 0.0 };
+    }
+    if trailing_icon.is_some() {
+        content_w += icon_size
+            + if galley.is_some() || icon.is_some() {
+                gap
+            } else {
+                0.0
+            };
+    }
+    let width = (content_w + pad_x * 2.0).max(min_size.x).max(height);
+    let desired = Vec2::new(width, height.max(min_size.y));
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    if ui.is_rect_visible(rect) {
+        let enabled = ui.is_enabled();
+        let hover_t = ui.ctx().animate_bool_with_time(
+            response.id.with("sb-hover"),
+            enabled && (response.hovered() || response.has_focus()),
+            0.12,
+        );
+        let press_t = ui.ctx().animate_bool_with_time(
+            response.id.with("sb-press"),
+            enabled && response.is_pointer_button_down_on(),
+            0.07,
+        );
+        let radius = if height <= 24.0 { 6.5 } else { 7.5 };
+        let (fill, border, fg) = match tone {
+            ButtonTone::Ghost => (
+                lerp_color(Color32::TRANSPARENT, HOVER, hover_t * 0.9),
+                lerp_color(
+                    Color32::TRANSPARENT,
+                    BORDER_STRONG.gamma_multiply(0.55),
+                    hover_t,
+                ),
+                if !enabled {
+                    MUTED.gamma_multiply(0.75)
+                } else {
+                    lerp_color(SECONDARY, TEXT, hover_t)
+                },
+            ),
+            ButtonTone::Soft => (
+                lerp_color(SURFACE_SUBTLE, HOVER, hover_t),
+                lerp_color(BORDER, BORDER_STRONG, hover_t),
+                if !enabled {
+                    MUTED.gamma_multiply(0.75)
+                } else {
+                    lerp_color(TEXT.gamma_multiply(0.92), TEXT, hover_t)
+                },
+            ),
+            ButtonTone::Primary => (
+                if !enabled {
+                    PRIMARY.gamma_multiply(0.45)
+                } else {
+                    lerp_color(PRIMARY, PRIMARY_HOVER, hover_t * 0.85)
+                },
+                if !enabled {
+                    PRIMARY.gamma_multiply(0.35)
+                } else {
+                    lerp_color(
+                        Color32::from_rgba_unmultiplied(147, 197, 253, 95),
+                        Color32::from_rgba_unmultiplied(191, 219, 254, 150),
+                        hover_t,
+                    )
+                },
+                if enabled {
+                    Color32::WHITE
+                } else {
+                    Color32::from_white_alpha(140)
+                },
+            ),
+            ButtonTone::Amber => (
+                if !enabled {
+                    SURFACE_SUBTLE
+                } else {
+                    lerp_color(SUGGEST_SURFACE, Color32::from_rgb(58, 42, 18), hover_t)
+                },
+                if !enabled {
+                    BORDER
+                } else {
+                    lerp_color(
+                        SUGGEST.gamma_multiply(0.48),
+                        SUGGEST.gamma_multiply(0.88),
+                        hover_t,
+                    )
+                },
+                if !enabled {
+                    MUTED
+                } else {
+                    lerp_color(SUGGEST_TEXT, Color32::from_rgb(255, 243, 219), hover_t)
+                },
+            ),
+            ButtonTone::AmberSolid => (
+                lerp_color(SUGGEST, Color32::from_rgb(252, 186, 68), hover_t),
+                Color32::from_rgba_unmultiplied(255, 232, 186, 110),
+                Color32::from_rgb(19, 14, 4),
+            ),
+        };
+        let painter = ui.painter();
+        let draw_rect = rect.shrink(press_t * 0.6);
+        if matches!(tone, ButtonTone::Primary) && enabled {
+            // Subtle vertical cobalt gradient + top specular sheen.
+            let top = lerp_color(PRIMARY_TOP, PRIMARY_HOVER, hover_t);
+            let bot = lerp_color(PRIMARY, PRIMARY_TOP, hover_t * 0.5);
+            painter.rect_filled(draw_rect, radius, bot);
+            let top_half = Rect::from_min_max(
+                draw_rect.min,
+                Pos2::new(draw_rect.right(), draw_rect.center().y),
+            );
+            painter.rect_filled(
+                top_half,
+                egui::CornerRadius {
+                    nw: radius as u8,
+                    ne: radius as u8,
+                    sw: 0,
+                    se: 0,
+                },
+                top.gamma_multiply(0.55),
+            );
+            painter.rect_stroke(
+                draw_rect,
+                radius,
+                Stroke::new(1.0, border),
+                egui::StrokeKind::Inside,
+            );
+            paint_top_specular(painter, draw_rect, radius);
+        } else {
+            painter.rect(
+                draw_rect,
+                radius,
+                fill,
+                Stroke::new(1.0, border),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let ppp = ui.pixels_per_point();
+        let mut cursor_x = draw_rect.center().x - content_w * 0.5;
+        let cy = draw_rect.center().y;
+        if let Some(ico) = icon {
+            icons::paint(
+                painter,
+                Pos2::new(cursor_x + icon_size * 0.5, cy),
+                icon_size,
+                ico,
+                fg,
+            );
+            cursor_x += icon_size + gap;
+        }
+        if let Some(galley) = galley {
+            let ink = if galley.mesh_bounds.is_positive() {
+                galley.mesh_bounds
+            } else {
+                galley.rect
+            };
+            let origin = Pos2::new(
+                ((cursor_x - ink.left()) * ppp).round() / ppp,
+                ((cy - ink.center().y) * ppp).round() / ppp,
+            );
+            let gw = galley.size().x;
+            painter.galley(origin, galley, fg);
+            cursor_x += gw + gap;
+        }
+        if let Some(ico) = trailing_icon {
+            icons::paint(
+                painter,
+                Pos2::new(cursor_x + icon_size * 0.5, cy),
+                icon_size,
+                ico,
+                fg,
+            );
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Compact square icon-only button with smooth hover glow and tooltip.
+pub(super) fn icon_button(
+    ui: &mut egui::Ui,
+    icon: icons::Icon,
+    label: &str,
+    tone: ButtonTone,
+    size: f32,
+) -> egui::Response {
+    let resp = studio_button(ui, tone, Some(icon), None, "", Vec2::splat(size), size);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    resp.on_hover_text(label)
+}
+
+/// Borderless Studio Craft menu trigger button (for `File` and `···`) with
+/// smooth hover fill while preserving egui's stock popup behavior.
+pub(super) fn ghost_menu_button<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: Option<icons::Icon>,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    let galley = if label.is_empty() {
+        None
+    } else {
+        Some(egui::WidgetText::from(label).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        ))
+    };
+    let size = if let Some(g) = &galley {
+        Vec2::new(g.size().x + 20.0, 28.0)
+    } else {
+        Vec2::new(28.0, 28.0)
+    };
+    let id = ui.next_auto_id().with("ghost-menu");
+    let button = egui::Button::new(egui::Atom::custom(
+        id,
+        size - ui.spacing().button_padding * 2.0,
+    ))
+    .fill(Color32::TRANSPARENT)
+    .stroke(Stroke::NONE)
+    .frame(false)
+    .min_size(size);
+    let menu = egui::containers::menu::MenuButton::from_button(button).ui(ui, contents);
+    let response = &menu.0;
+    if ui.is_rect_visible(response.rect) {
+        let active = response.hovered() || menu.1.is_some();
+        let hover_t = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("gm"), active, 0.12);
+        let fill = lerp_color(Color32::TRANSPARENT, HOVER, hover_t * 0.9);
+        let fg = lerp_color(SECONDARY, TEXT, hover_t);
+        ui.painter().rect_filled(response.rect, 7.0, fill);
+        if let Some(ico) = icon {
+            icons::paint(ui.painter(), response.rect.center(), 14.0, ico, fg);
+        } else if let Some(galley) = galley {
+            let ink = if galley.mesh_bounds.is_positive() {
+                galley.mesh_bounds
+            } else {
+                galley.rect
+            };
+            let ppp = ui.pixels_per_point();
+            let origin = Pos2::new(
+                ((response.rect.center().x - ink.center().x) * ppp).round() / ppp,
+                ((response.rect.center().y - ink.center().y) * ppp).round() / ppp,
+            );
+            ui.painter().galley(origin, galley, fg);
+        }
+    }
+    egui::InnerResponse::new(menu.1.map(|r| r.inner), menu.0)
+}
+
+/// Recessed Studio Craft segmented control with a smoothly gliding active pill.
+pub(super) fn segmented_tabs(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    active: usize,
+    labels: &[&str],
+) -> (Option<usize>, Vec<Rect>) {
+    let count = labels.len().max(1);
+    let total_w = ui.available_width().max(120.0);
+    let height = 30.0;
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(total_w, height), Sense::hover());
+    let painter = ui.painter();
+    painter.rect(
+        outer,
+        8.5,
+        RAIL,
+        Stroke::new(1.0, BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let pad = 3.0;
+    let inner = outer.shrink(pad);
+    let seg_w = inner.width() / count as f32;
+
+    // Smoothly glide the elevated pill horizontally between tabs.
+    let anim_idx = ui
+        .ctx()
+        .animate_value_with_time(id.with("pill-x"), active as f32, 0.18);
+    let pill = Rect::from_min_size(
+        Pos2::new(inner.left() + anim_idx * seg_w, inner.top()),
+        Vec2::new(seg_w, inner.height()),
+    );
+    painter.rect(
+        pill,
+        6.0,
+        SURFACE,
+        Stroke::new(1.0, BORDER_STRONG.gamma_multiply(0.85)),
+        egui::StrokeKind::Inside,
+    );
+    paint_top_specular(painter, pill, 6.0);
+
+    let mut clicked = None;
+    let mut rects = Vec::with_capacity(count);
+    let ppp = ui.pixels_per_point();
+    for (idx, &label) in labels.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            Pos2::new(inner.left() + idx as f32 * seg_w, inner.top()),
+            Vec2::new(seg_w, inner.height()),
+        );
+        let resp = ui
+            .interact(cell, id.with(("seg", idx)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                idx == active,
+                label,
+            )
+        });
+        if resp.clicked() {
+            clicked = Some(idx);
+        }
+        let is_active = idx == active;
+        let hover_t =
+            ui.ctx()
+                .animate_bool_with_time(id.with(("seg-h", idx)), resp.hovered(), 0.11);
+        let color = if is_active {
+            TEXT
+        } else {
+            lerp_color(MUTED, SECONDARY, hover_t)
+        };
+        let galley = egui::WidgetText::from(label).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Small,
+        );
+        let ink = if galley.mesh_bounds.is_positive() {
+            galley.mesh_bounds
+        } else {
+            galley.rect
+        };
+        let origin = Pos2::new(
+            ((cell.center().x - ink.center().x) * ppp).round() / ppp,
+            ((cell.center().y - ink.center().y) * ppp).round() / ppp,
+        );
+        painter.galley(origin, galley, color);
+        rects.push(cell);
+    }
+    (clicked, rects)
 }
 
 /// Sleek studio slider without oversized hollow stock egui knobs.
@@ -441,17 +899,29 @@ pub(super) fn slim_slider(
 
     if ui.is_rect_visible(rect) {
         let enabled = ui.is_enabled();
-        let active = response.hovered() || response.dragged() || response.has_focus();
+        let active = enabled && (response.hovered() || response.dragged() || response.has_focus());
+        let active_t = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("sl-act"), active, 0.13);
+        let drag_t = ui.ctx().animate_bool_with_time(
+            response.id.with("sl-drag"),
+            enabled && response.dragged(),
+            0.08,
+        );
         let frac = to_fraction(*value);
         let thumb_x = track_left + frac * track_width;
         let cy = rect.center().y;
-        let track_h = if active { 4.5 } else { 3.5 };
+        let track_h = 3.0 + 1.5 * active_t;
         let painter = ui.painter();
         let full_track = Rect::from_min_max(
             Pos2::new(track_left, cy - track_h * 0.5),
             Pos2::new(track_right, cy + track_h * 0.5),
         );
-        painter.rect_filled(full_track, track_h * 0.5, BORDER_STRONG);
+        painter.rect_filled(
+            full_track,
+            track_h * 0.5,
+            BORDER_STRONG.gamma_multiply(0.85),
+        );
         let filled_track = Rect::from_min_max(
             Pos2::new(track_left, cy - track_h * 0.5),
             Pos2::new(thumb_x.max(track_left), cy + track_h * 0.5),
@@ -460,30 +930,24 @@ pub(super) fn slim_slider(
             filled_track,
             track_h * 0.5,
             if enabled {
-                if active { ACCENT } else { WAVE }
+                lerp_color(ACCENT, ACCENT_SOFT, active_t)
             } else {
                 MUTED
             },
         );
-        let radius = if response.dragged() {
-            6.0
-        } else if active {
-            5.5
-        } else {
-            4.5
-        };
+        let radius = 4.0 + 1.6 * active_t + 0.6 * drag_t;
+        if active_t > 0.01 && enabled {
+            painter.circle_filled(
+                Pos2::new(thumb_x, cy),
+                radius + 3.5 * active_t,
+                ACCENT.gamma_multiply(0.24 * active_t),
+            );
+        }
         painter.circle_filled(
             Pos2::new(thumb_x, cy),
             radius,
-            if enabled { TEXT } else { MUTED },
+            if enabled { Color32::WHITE } else { MUTED },
         );
-        if active && enabled {
-            painter.circle_stroke(
-                Pos2::new(thumb_x, cy),
-                radius + 1.0,
-                Stroke::new(1.0, ACCENT.gamma_multiply(0.65)),
-            );
-        }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -514,69 +978,108 @@ pub(super) fn transport_button(
 ) -> egui::Response {
     let is_play = matches!(icon, TransportIcon::Play | TransportIcon::Pause);
     let size = if is_play {
-        Vec2::new(42.0, 30.0)
+        Vec2::splat(34.0)
     } else {
-        Vec2::new(32.0, 30.0)
+        Vec2::splat(28.0)
     };
-    let mut btn = egui::Button::new("").min_size(size);
-    if is_play {
-        btn = btn.fill(SURFACE).stroke(Stroke::new(1.0, BORDER_STRONG));
-    } else {
-        btn = btn.fill(SURFACE_SUBTLE).stroke(Stroke::new(1.0, BORDER));
-    }
-    let response = ui
-        .add(btn)
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(label);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
-    let center = response.rect.center();
-    let color = ui.style().interact(&response).fg_stroke.color;
-    let painter = ui.painter();
-    match icon {
-        TransportIcon::Play => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    center + Vec2::new(-4.0, -6.5),
-                    center + Vec2::new(6.5, 0.0),
-                    center + Vec2::new(-4.0, 6.5),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        TransportIcon::Pause => {
-            for x in [-4.5, 1.5] {
-                painter.rect_filled(
-                    Rect::from_min_size(center + Vec2::new(x, -6.5), Vec2::new(3.0, 13.0)),
-                    1.0,
-                    color,
+    if ui.is_rect_visible(rect) {
+        let enabled = ui.is_enabled();
+        let hover_t = ui.ctx().animate_bool_with_time(
+            response.id.with("tr-h"),
+            enabled && (response.hovered() || response.has_focus()),
+            0.12,
+        );
+        let press_t = ui.ctx().animate_bool_with_time(
+            response.id.with("tr-p"),
+            enabled && response.is_pointer_button_down_on(),
+            0.07,
+        );
+        let center = rect.center();
+        let painter = ui.painter();
+        let glyph_color = if is_play {
+            let r = 16.0 + 1.0 * hover_t - 0.8 * press_t;
+            if hover_t > 0.01 && enabled {
+                painter.circle_filled(
+                    center,
+                    r + 3.0 * hover_t,
+                    Color32::from_white_alpha((32.0 * hover_t) as u8),
                 );
             }
-        }
-        TransportIcon::Previous | TransportIcon::Next => {
-            let direction = if matches!(icon, TransportIcon::Previous) {
-                -1.0
-            } else {
-                1.0
-            };
-            painter.line_segment(
-                [
-                    center + Vec2::new(direction * 6.0, -5.5),
-                    center + Vec2::new(direction * 6.0, 5.5),
-                ],
-                Stroke::new(1.5, color),
+            painter.circle_filled(
+                center,
+                r,
+                if enabled {
+                    lerp_color(Color32::from_rgb(240, 243, 248), Color32::WHITE, hover_t)
+                } else {
+                    SURFACE
+                },
             );
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    center + Vec2::new(-direction * 5.0, -5.5),
-                    center + Vec2::new(direction * 3.5, 0.0),
-                    center + Vec2::new(-direction * 5.0, 5.5),
-                ],
-                color,
-                Stroke::NONE,
-            ));
+            if enabled {
+                Color32::from_rgb(10, 12, 17)
+            } else {
+                MUTED
+            }
+        } else {
+            if hover_t > 0.01 {
+                painter.rect_filled(rect, 7.0, HOVER.gamma_multiply(hover_t * 0.9));
+            }
+            if enabled {
+                lerp_color(SECONDARY, TEXT, hover_t)
+            } else {
+                MUTED
+            }
+        };
+        match icon {
+            TransportIcon::Play => {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        center + Vec2::new(-3.5, -6.0),
+                        center + Vec2::new(6.0, 0.0),
+                        center + Vec2::new(-3.5, 6.0),
+                    ],
+                    glyph_color,
+                    Stroke::NONE,
+                ));
+            }
+            TransportIcon::Pause => {
+                for x in [-4.5, 1.5] {
+                    painter.rect_filled(
+                        Rect::from_min_size(center + Vec2::new(x, -6.0), Vec2::new(3.0, 12.0)),
+                        1.0,
+                        glyph_color,
+                    );
+                }
+            }
+            TransportIcon::Previous | TransportIcon::Next => {
+                let direction = if matches!(icon, TransportIcon::Previous) {
+                    -1.0
+                } else {
+                    1.0
+                };
+                painter.line_segment(
+                    [
+                        center + Vec2::new(direction * 5.5, -5.0),
+                        center + Vec2::new(direction * 5.5, 5.0),
+                    ],
+                    Stroke::new(1.6, glyph_color),
+                );
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        center + Vec2::new(-direction * 4.8, -5.0),
+                        center + Vec2::new(direction * 3.0, 0.0),
+                        center + Vec2::new(-direction * 4.8, 5.0),
+                    ],
+                    glyph_color,
+                    Stroke::NONE,
+                ));
+            }
         }
     }
     response
