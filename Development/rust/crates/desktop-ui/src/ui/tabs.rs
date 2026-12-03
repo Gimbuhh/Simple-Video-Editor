@@ -97,6 +97,11 @@ impl TabSlot {
 }
 
 fn tab_label(path: Option<&PathBuf>, metadata: &ProjectMetadata) -> String {
+    if let Some(title) = metadata.title.as_deref().map(str::trim)
+        && !title.is_empty()
+    {
+        return title.to_owned();
+    }
     if let Some(path) = path
         && let Some(stem) = path.file_stem()
     {
@@ -179,6 +184,8 @@ impl EditorApp {
         self.request_key.clear();
         self.preview_frame = None;
         self.preview_texture = None;
+        self.editing_title = None;
+        self.title_focus_pending = false;
     }
 
     pub(super) fn switch_to_tab(&mut self, target_id: u64) {

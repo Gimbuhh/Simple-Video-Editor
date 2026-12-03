@@ -448,6 +448,54 @@ pub(super) enum ButtonTone {
     AmberSolid,
 }
 
+/// Measures the exact vertical ink center of capital glyphs (`"H"`) for a given
+/// font so mixed-case labels with or without descenders (`g`, `p`, `y`) sit on
+/// one uniform optical horizontal axis alongside vector icons.
+pub(super) fn cap_center_y(ui: &egui::Ui, font: FontId) -> f32 {
+    let ref_galley = ui.fonts(|f| f.layout_no_wrap("H".into(), font, TEXT));
+    if ref_galley.mesh_bounds.is_positive() {
+        ref_galley.mesh_bounds.center().y
+    } else {
+        ref_galley.rect.center().y
+    }
+}
+
+/// Sleek, optically centered popup menu item row (replaces stock cramped menu buttons).
+pub(super) fn menu_item(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let font = ui.style().text_styles[&egui::TextStyle::Button].clone();
+    let galley = ui.fonts(|f| f.layout_no_wrap(label.to_owned(), font.clone(), TEXT));
+    let min_w = (galley.size().x + 24.0).max(168.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(min_w, 29.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    if ui.is_rect_visible(rect) {
+        let enabled = ui.is_enabled();
+        let hover_t = ui.ctx().animate_bool_with_time(
+            response.id.with("mi-h"),
+            enabled && (response.hovered() || response.has_focus()),
+            0.10,
+        );
+        if hover_t > 0.01 {
+            ui.painter()
+                .rect_filled(rect, 6.0, HOVER.gamma_multiply(hover_t * 0.95));
+        }
+        let fg = if !enabled {
+            MUTED.gamma_multiply(0.7)
+        } else {
+            lerp_color(TEXT.gamma_multiply(0.92), Color32::WHITE, hover_t)
+        };
+        let cap_cy = cap_center_y(ui, font);
+        let ppp = ui.pixels_per_point();
+        let origin = Pos2::new(
+            ((rect.left() + 10.0) * ppp).round() / ppp,
+            ((rect.center().y - cap_cy) * ppp).round() / ppp,
+        );
+        ui.painter().galley(origin, galley, fg);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Optically centered Studio Craft button with optional crisp vector icon and
 /// smooth event-driven hover interpolation (settles back to 0% idle CPU).
 #[allow(clippy::too_many_arguments)]
@@ -465,6 +513,7 @@ pub(super) fn studio_button(
     } else {
         egui::TextStyle::Button
     };
+    let font = ui.style().text_styles[&text_style].clone();
     let galley = if label.is_empty() {
         None
     } else {
@@ -484,7 +533,15 @@ pub(super) fn studio_button(
         11.0
     };
     let gap = 6.0;
-    let mut content_w = galley.as_ref().map_or(0.0, |g| g.size().x);
+    let text_ink = galley.as_ref().map(|g| {
+        if g.mesh_bounds.is_positive() {
+            g.mesh_bounds
+        } else {
+            g.rect
+        }
+    });
+    let text_w = text_ink.map_or(0.0, |r| r.width());
+    let mut content_w = text_w;
     if icon.is_some() {
         content_w += icon_size + if galley.is_some() { gap } else { 0.0 };
     }
@@ -636,19 +693,14 @@ pub(super) fn studio_button(
             );
             cursor_x += icon_size + gap;
         }
-        if let Some(galley) = galley {
-            let ink = if galley.mesh_bounds.is_positive() {
-                galley.mesh_bounds
-            } else {
-                galley.rect
-            };
+        if let (Some(galley), Some(ink)) = (galley, text_ink) {
+            let cap_cy = cap_center_y(ui, font);
             let origin = Pos2::new(
                 ((cursor_x - ink.left()) * ppp).round() / ppp,
-                ((cy - ink.center().y) * ppp).round() / ppp,
+                ((cy - cap_cy) * ppp).round() / ppp,
             );
-            let gw = galley.size().x;
             painter.galley(origin, galley, fg);
-            cursor_x += gw + gap;
+            cursor_x += text_w + gap;
         }
         if let Some(ico) = trailing_icon {
             icons::paint(
@@ -728,10 +780,11 @@ pub(super) fn ghost_menu_button<R>(
             } else {
                 galley.rect
             };
+            let cap_cy = cap_center_y(ui, ui.style().text_styles[&egui::TextStyle::Button].clone());
             let ppp = ui.pixels_per_point();
             let origin = Pos2::new(
                 ((response.rect.center().x - ink.center().x) * ppp).round() / ppp,
-                ((response.rect.center().y - ink.center().y) * ppp).round() / ppp,
+                ((response.rect.center().y - cap_cy) * ppp).round() / ppp,
             );
             ui.painter().galley(origin, galley, fg);
         }
@@ -810,6 +863,8 @@ pub(super) fn segmented_tabs(
         } else {
             lerp_color(MUTED, SECONDARY, hover_t)
         };
+        let small_font = ui.style().text_styles[&egui::TextStyle::Small].clone();
+        let cap_cy = cap_center_y(ui, small_font);
         let galley = egui::WidgetText::from(label).into_galley(
             ui,
             Some(egui::TextWrapMode::Extend),
@@ -823,7 +878,7 @@ pub(super) fn segmented_tabs(
         };
         let origin = Pos2::new(
             ((cell.center().x - ink.center().x) * ppp).round() / ppp,
-            ((cell.center().y - ink.center().y) * ppp).round() / ppp,
+            ((cell.center().y - cap_cy) * ppp).round() / ppp,
         );
         painter.galley(origin, galley, color);
         rects.push(cell);

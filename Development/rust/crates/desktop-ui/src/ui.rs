@@ -165,6 +165,8 @@ pub struct EditorApp {
     left_collapsed: bool,
     inspector_tab: usize,
     toast: Option<(String, Instant)>,
+    editing_title: Option<String>,
+    title_focus_pending: bool,
 }
 impl EditorApp {
     pub fn new(
@@ -315,10 +317,37 @@ impl EditorApp {
             left_collapsed,
             inspector_tab: 0,
             toast: None,
+            editing_title: None,
+            title_focus_pending: false,
         })
     }
     pub(super) fn show_toast(&mut self, text: String) {
         self.toast = Some((text, Instant::now()));
+    }
+    fn project_display_name(&self) -> String {
+        if let Some(title) = self.editor.metadata().title.as_deref().map(str::trim)
+            && !title.is_empty()
+        {
+            return title.to_owned();
+        }
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".into())
+    }
+    fn commit_project_title(&mut self, raw: String) {
+        let trimmed = raw.trim();
+        let next = if trimmed.is_empty() || trimmed == "Untitled" {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+        if self.editor.metadata().title != next {
+            let mut metadata = self.editor.metadata().clone();
+            metadata.title = next;
+            self.metadata(metadata);
+        }
     }
     fn dirty(&self) -> bool {
         self.dirty_cache
@@ -1487,35 +1516,32 @@ impl EditorApp {
                         self.left_collapsed = !self.left_collapsed;
                     }
                     let file = theme::ghost_menu_button(ui, "File", None, |ui| {
-                        let new = ui.add_enabled(!self.busy, egui::Button::new("New project"));
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let new = ui
+                            .add_enabled_ui(!self.busy, |ui| theme::menu_item(ui, "New project"))
+                            .inner;
                         self.controls.insert("file-new", new.rect);
-                        if new
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
+                        if new.clicked() {
                             self.new_project();
                             ui.close();
                         }
                         if ui
-                            .add_enabled(
-                                !self.busy && !self.exporting,
-                                egui::Button::new("New tab"),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .add_enabled_ui(!self.busy && !self.exporting, |ui| {
+                                theme::menu_item(ui, "New tab")
+                            })
+                            .inner
                             .clicked()
                         {
                             self.new_tab();
                             ui.close();
                         }
-                        let open = ui.add_enabled(
-                            !self.busy && self.tools.is_some(),
-                            egui::Button::new("Open project…"),
-                        );
+                        let open = ui
+                            .add_enabled_ui(!self.busy && self.tools.is_some(), |ui| {
+                                theme::menu_item(ui, "Open project…")
+                            })
+                            .inner;
                         self.controls.insert("file-open", open.rect);
-                        if open
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
+                        if open.clicked() {
                             ui.close();
                             if let Ok(paths) =
                                 platform_windows::choose_files(self.owner, false, true)
@@ -1525,17 +1551,16 @@ impl EditorApp {
                             }
                         }
                         ui.separator();
-                        let save = ui.add_enabled(
-                            !self.busy
-                                && (!self.editor.timeline().clips().is_empty()
-                                    || !self.editor.metadata().audio_items.is_empty()),
-                            egui::Button::new("Save as…"),
-                        );
+                        let save = ui
+                            .add_enabled_ui(
+                                !self.busy
+                                    && (!self.editor.timeline().clips().is_empty()
+                                        || !self.editor.metadata().audio_items.is_empty()),
+                                |ui| theme::menu_item(ui, "Save as…"),
+                            )
+                            .inner;
                         self.controls.insert("file-save-as", save.rect);
-                        if save
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
+                        if save.clicked() {
                             self.save(true);
                             ui.close();
                         }
@@ -1590,107 +1615,194 @@ impl EditorApp {
                     });
                 });
 
-                // Paint true window-centered project title + subtle resolution badge.
+                // True window-centered project title (click to rename inline!) + subtle badge.
                 let bar_rect = row.response.rect;
                 if right_edge > left_edge + 48.0 {
-                    let project_name = self
-                        .path
-                        .as_ref()
-                        .and_then(|p| p.file_stem())
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "Untitled".into());
-                    let dirty = self.dirty();
-                    let badge = self.editor.metadata().sources.first().map(|s| {
-                        let fps = s.rate.fps().round() as u32;
-                        if s.hdr() {
-                            format!("{}p{} HDR", s.height, fps)
-                        } else {
-                            format!("{}p{}", s.height, fps)
-                        }
-                    });
-                    let title_galley = ui.fonts(|f| {
-                        f.layout_no_wrap(
-                            project_name,
-                            FontId::new(13.5, egui::FontFamily::Name("ui-semibold".into())),
-                            if dirty { theme::TEXT } else { theme::SECONDARY },
-                        )
-                    });
-                    let badge_galley = badge.as_ref().map(|b| {
-                        ui.fonts(|f| {
-                            f.layout_no_wrap(
-                                b.clone(),
-                                FontId::proportional(11.0),
-                                theme::SECONDARY,
-                            )
-                        })
-                    });
-                    let dot_w = if dirty { 12.0 } else { 0.0 };
-                    let badge_w = badge_galley
-                        .as_ref()
-                        .map_or(0.0, |g| g.size().x + 14.0 + 8.0);
-                    let max_w = (right_edge - left_edge).max(1.0);
-                    let show_badge = title_galley.size().x + dot_w + badge_w <= max_w;
-                    let total_w =
-                        (title_galley.size().x + dot_w + if show_badge { badge_w } else { 0.0 })
-                            .min(max_w);
-                    let center_x = bar_rect
-                        .center()
-                        .x
-                        .clamp(left_edge + total_w * 0.5, right_edge - total_w * 0.5);
-                    let start_x = center_x - total_w * 0.5;
                     let cy = bar_rect.center().y;
-                    let ppp = ui.pixels_per_point();
-                    let clip = Rect::from_min_max(
-                        Pos2::new(left_edge, bar_rect.top()),
-                        Pos2::new(right_edge, bar_rect.bottom()),
-                    );
-                    let painter = ui.painter().with_clip_rect(clip);
-                    let ink = if title_galley.mesh_bounds.is_positive() {
-                        title_galley.mesh_bounds
-                    } else {
-                        title_galley.rect
-                    };
-                    let tw = title_galley.size().x;
-                    painter.galley(
-                        Pos2::new(
-                            (start_x * ppp).round() / ppp,
-                            ((cy - ink.center().y) * ppp).round() / ppp,
-                        ),
-                        title_galley,
-                        if dirty { theme::TEXT } else { theme::SECONDARY },
-                    );
-                    let mut x = start_x + tw;
-                    if dirty {
-                        let dot_c = Pos2::new(x + 7.0, cy);
-                        painter.circle_filled(dot_c, 5.0, theme::ACCENT.gamma_multiply(0.24));
-                        painter.circle_filled(dot_c, 2.7, theme::ACCENT_SOFT);
-                        x += dot_w;
-                    }
-                    if show_badge && let Some(bg_galley) = badge_galley {
-                        let pill_rect = Rect::from_min_size(
-                            Pos2::new(x + 8.0, cy - 9.5),
-                            Vec2::new(bg_galley.size().x + 14.0, 19.0),
+                    let max_w = (right_edge - left_edge).max(1.0);
+                    if let Some(mut draft) = self.editing_title.take() {
+                        let edit_w = max_w.clamp(96.0, 220.0);
+                        let edit_rect = Rect::from_center_size(
+                            Pos2::new(
+                                bar_rect
+                                    .center()
+                                    .x
+                                    .clamp(left_edge + edit_w * 0.5, right_edge - edit_w * 0.5),
+                                cy,
+                            ),
+                            Vec2::new(edit_w, 26.0),
                         );
-                        painter.rect(
-                            pill_rect,
-                            9.5,
-                            theme::SURFACE_SUBTLE,
-                            Stroke::new(1.0, theme::BORDER),
+                        let mut commit = false;
+                        let mut cancel = false;
+                        ui.painter().rect(
+                            edit_rect,
+                            7.0,
+                            theme::RAIL,
+                            Stroke::new(1.25, theme::ACCENT),
                             egui::StrokeKind::Inside,
                         );
-                        let b_ink = if bg_galley.mesh_bounds.is_positive() {
-                            bg_galley.mesh_bounds
+                        ui.scope_builder(
+                            egui::UiBuilder::new().max_rect(edit_rect.shrink2(Vec2::new(8.0, 2.0))),
+                            |ui| {
+                                let edit = ui.add_sized(
+                                    Vec2::new(edit_rect.width() - 16.0, 22.0),
+                                    egui::TextEdit::singleline(&mut draft)
+                                        .id(egui::Id::new("project-title-edit"))
+                                        .frame(false)
+                                        .horizontal_align(egui::Align::Center)
+                                        .hint_text("Project name"),
+                                );
+                                if self.title_focus_pending {
+                                    edit.request_focus();
+                                    self.title_focus_pending = false;
+                                }
+                                if ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                }) {
+                                    cancel = true;
+                                } else if ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                }) || edit.lost_focus()
+                                {
+                                    commit = true;
+                                }
+                            },
+                        );
+                        if commit {
+                            self.commit_project_title(draft);
+                        } else if !cancel {
+                            self.editing_title = Some(draft);
+                        }
+                    } else {
+                        let project_name = self.project_display_name();
+                        let dirty = self.dirty();
+                        let badge = self.editor.metadata().sources.first().map(|s| {
+                            let fps = s.rate.fps().round() as u32;
+                            if s.hdr() {
+                                format!("{}p{} HDR", s.height, fps)
+                            } else {
+                                format!("{}p{}", s.height, fps)
+                            }
+                        });
+                        let title_font =
+                            FontId::new(13.5, egui::FontFamily::Name("ui-semibold".into()));
+                        let title_cap_cy = theme::cap_center_y(ui, title_font.clone());
+                        let title_galley = ui.fonts(|f| {
+                            f.layout_no_wrap(
+                                project_name.clone(),
+                                title_font,
+                                if dirty { theme::TEXT } else { theme::SECONDARY },
+                            )
+                        });
+                        let badge_font = FontId::proportional(11.0);
+                        let badge_cap_cy = theme::cap_center_y(ui, badge_font.clone());
+                        let badge_galley = badge.as_ref().map(|b| {
+                            ui.fonts(|f| f.layout_no_wrap(b.clone(), badge_font, theme::SECONDARY))
+                        });
+                        let dot_w = if dirty { 12.0 } else { 0.0 };
+                        let badge_w = badge_galley
+                            .as_ref()
+                            .map_or(0.0, |g| g.size().x + 14.0 + 8.0);
+                        let show_badge = title_galley.size().x + dot_w + badge_w <= max_w;
+                        let total_w = (title_galley.size().x
+                            + dot_w
+                            + if show_badge { badge_w } else { 0.0 })
+                        .min(max_w);
+                        let center_x = bar_rect
+                            .center()
+                            .x
+                            .clamp(left_edge + total_w * 0.5, right_edge - total_w * 0.5);
+                        let start_x = center_x - total_w * 0.5;
+                        let ppp = ui.pixels_per_point();
+                        let tw = title_galley.size().x;
+                        let title_hit = Rect::from_min_max(
+                            Pos2::new((start_x - 8.0).max(left_edge), cy - 13.0),
+                            Pos2::new((start_x + tw + dot_w + 8.0).min(right_edge), cy + 13.0),
+                        );
+                        let title_resp = ui
+                            .interact(
+                                title_hit,
+                                egui::Id::new("project-title-btn"),
+                                Sense::click(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Click to rename project");
+                        let hover_t = ui.ctx().animate_bool_with_time(
+                            egui::Id::new("project-title-h"),
+                            title_resp.hovered() && !self.busy,
+                            0.12,
+                        );
+                        let clip = Rect::from_min_max(
+                            Pos2::new(left_edge, bar_rect.top()),
+                            Pos2::new(right_edge, bar_rect.bottom()),
+                        );
+                        let painter = ui.painter().with_clip_rect(clip);
+                        if hover_t > 0.01 {
+                            painter.rect(
+                                title_hit,
+                                6.5,
+                                theme::HOVER.gamma_multiply(hover_t * 0.75),
+                                Stroke::new(
+                                    1.0,
+                                    theme::BORDER_STRONG.gamma_multiply(hover_t * 0.6),
+                                ),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        let fg = if dirty {
+                            theme::TEXT
                         } else {
-                            bg_galley.rect
+                            theme::lerp_color(theme::SECONDARY, theme::TEXT, hover_t)
                         };
                         painter.galley(
                             Pos2::new(
-                                ((pill_rect.center().x - b_ink.center().x) * ppp).round() / ppp,
-                                ((pill_rect.center().y - b_ink.center().y) * ppp).round() / ppp,
+                                (start_x * ppp).round() / ppp,
+                                ((cy - title_cap_cy) * ppp).round() / ppp,
                             ),
-                            bg_galley,
-                            theme::SECONDARY,
+                            title_galley,
+                            fg,
                         );
+                        let mut x = start_x + tw;
+                        if dirty {
+                            let dot_c = Pos2::new(x + 7.0, cy);
+                            painter.circle_filled(dot_c, 5.0, theme::ACCENT.gamma_multiply(0.24));
+                            painter.circle_filled(dot_c, 2.7, theme::ACCENT_SOFT);
+                            x += dot_w;
+                        }
+                        if show_badge && let Some(bg_galley) = badge_galley {
+                            let pill_rect = Rect::from_min_size(
+                                Pos2::new(x + 10.0, cy - 9.5),
+                                Vec2::new(bg_galley.size().x + 14.0, 19.0),
+                            );
+                            painter.rect(
+                                pill_rect,
+                                9.5,
+                                theme::SURFACE_SUBTLE,
+                                Stroke::new(1.0, theme::BORDER),
+                                egui::StrokeKind::Inside,
+                            );
+                            let b_ink = if bg_galley.mesh_bounds.is_positive() {
+                                bg_galley.mesh_bounds
+                            } else {
+                                bg_galley.rect
+                            };
+                            painter.galley(
+                                Pos2::new(
+                                    ((pill_rect.center().x - b_ink.center().x) * ppp).round() / ppp,
+                                    ((pill_rect.center().y - badge_cap_cy) * ppp).round() / ppp,
+                                ),
+                                bg_galley,
+                                theme::SECONDARY,
+                            );
+                        }
+                        if title_resp.clicked() && !self.busy {
+                            self.editing_title = Some(if project_name == "Untitled" {
+                                String::new()
+                            } else {
+                                project_name
+                            });
+                            self.title_focus_pending = true;
+                        }
                     }
                 }
                 let bottom = ui.max_rect();
@@ -1763,21 +1875,37 @@ impl EditorApp {
     }
     fn more_options(&mut self, ui: &mut egui::Ui) {
         let menu = theme::ghost_menu_button(ui, "", Some(icons::Icon::More), |ui| {
-            let cache = ui.add_enabled(!self.busy && self.tools.is_some(), egui::Button::new("Clear generated cache"))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let cache = ui
+                .add_enabled_ui(!self.busy && self.tools.is_some(), |ui| {
+                    theme::menu_item(ui, "Clear generated cache")
+                })
+                .inner
                 .on_hover_text("Remove temporary thumbnails and waveforms to free disk space. Recordings and projects stay untouched.");
             self.controls.insert("clear-cache", cache.rect);
-            if cache.clicked() && let Some(tools) = self.tools.clone() {
+            if cache.clicked()
+                && let Some(tools) = self.tools.clone()
+            {
                 self.busy = true;
-                let protected = self.editor.metadata().sources.iter().map(|s|PathBuf::from(&s.path)).collect::<Vec<_>>();
+                let protected = self
+                    .editor
+                    .metadata()
+                    .sources
+                    .iter()
+                    .map(|s| PathBuf::from(&s.path))
+                    .collect::<Vec<_>>();
                 let tx = self.tx.clone();
-                self.jobs.push(std::thread::spawn(move || {let _ = tx.send(Event::Cache(tools.clear_cache(&protected).map_err(|e|e.to_string())));}));
+                self.jobs.push(std::thread::spawn(move || {
+                    let _ = tx.send(Event::Cache(
+                        tools.clear_cache(&protected).map_err(|e| e.to_string()),
+                    ));
+                }));
                 ui.close();
             }
             ui.separator();
             let quick_clip = ui
-                .add_enabled(!self.busy, egui::Button::new("Stream Deck setup…"))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .add_enabled_ui(!self.busy, |ui| theme::menu_item(ui, "Stream Deck setup…"))
+                .inner
                 .on_hover_text("Create a Desktop shortcut or copy the background launch command for Stream Deck and Shadowplay.");
             if quick_clip.clicked() {
                 self.open_quick_clip_setup();
@@ -2617,7 +2745,7 @@ impl EditorApp {
                                         painter.text(
                                             Pos2::new(x + 5.0, rect.top() + 12.0),
                                             Align2::LEFT_CENTER,
-                                            time(f64::from(seconds)),
+                                            ruler_time(f64::from(seconds), second_step),
                                             FontId::monospace(10.5),
                                             theme::MUTED,
                                         );
@@ -3408,64 +3536,72 @@ impl EditorApp {
                                         );
                                     });
 
-                                    // 2-column recessed IN / OUT boxes
+                                    // 2-column recessed IN / OUT boxes (strict 50/50 columns, zero overflow).
                                     let mut start = clip.source_in;
                                     let mut end = clip.source_out;
                                     let col_w = ((ui.available_width() - 8.0) * 0.5).max(86.0);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
-                                        egui::Frame::new()
-                                            .fill(theme::RAIL)
-                                            .stroke(Stroke::new(1.0, theme::BORDER))
-                                            .corner_radius(egui::CornerRadius::same(8))
-                                            .inner_margin(egui::Margin::symmetric(8, 6))
-                                            .show(ui, |ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.set_width((col_w - 16.0).max(60.0));
-                                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                                    let lbl = ui.label(
-                                                        egui::RichText::new("IN")
-                                                            .size(10.0)
-                                                            .color(theme::MUTED),
-                                                    );
-                                                    let resp = trim_input(
-                                                        ui,
-                                                        &mut start,
-                                                        ("trim-in", clip.id.0),
-                                                        lbl.id,
-                                                    );
-                                                    self.controls.insert("trim-in", resp.rect);
-                                                    if resp.changed() {
-                                                        self.trim(Some(start), None);
-                                                    }
-                                                });
-                                            });
-                                        egui::Frame::new()
-                                            .fill(theme::RAIL)
-                                            .stroke(Stroke::new(1.0, theme::BORDER))
-                                            .corner_radius(egui::CornerRadius::same(8))
-                                            .inner_margin(egui::Margin::symmetric(8, 6))
-                                            .show(ui, |ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.set_width((col_w - 16.0).max(60.0));
-                                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                                    let lbl = ui.label(
-                                                        egui::RichText::new("OUT")
-                                                            .size(10.0)
-                                                            .color(theme::MUTED),
-                                                    );
-                                                    let resp = trim_input(
-                                                        ui,
-                                                        &mut end,
-                                                        ("trim-out", clip.id.0),
-                                                        lbl.id,
-                                                    );
-                                                    self.controls.insert("trim-out", resp.rect);
-                                                    if resp.changed() {
-                                                        self.trim(None, Some(end));
-                                                    }
-                                                });
-                                            });
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(col_w, 48.0),
+                                            egui::Layout::top_down(egui::Align::Center),
+                                            |ui| {
+                                                egui::Frame::new()
+                                                    .fill(theme::RAIL)
+                                                    .stroke(Stroke::new(1.0, theme::BORDER))
+                                                    .corner_radius(egui::CornerRadius::same(8))
+                                                    .inner_margin(egui::Margin::symmetric(6, 6))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width((col_w - 14.0).max(56.0));
+                                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                                        let lbl = ui.label(
+                                                            egui::RichText::new("IN")
+                                                                .size(10.0)
+                                                                .color(theme::MUTED),
+                                                        );
+                                                        let resp = trim_input(
+                                                            ui,
+                                                            &mut start,
+                                                            ("trim-in", clip.id.0),
+                                                            lbl.id,
+                                                        );
+                                                        self.controls.insert("trim-in", resp.rect);
+                                                        if resp.changed() {
+                                                            self.trim(Some(start), None);
+                                                        }
+                                                    });
+                                            },
+                                        );
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(col_w, 48.0),
+                                            egui::Layout::top_down(egui::Align::Center),
+                                            |ui| {
+                                                egui::Frame::new()
+                                                    .fill(theme::RAIL)
+                                                    .stroke(Stroke::new(1.0, theme::BORDER))
+                                                    .corner_radius(egui::CornerRadius::same(8))
+                                                    .inner_margin(egui::Margin::symmetric(6, 6))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width((col_w - 14.0).max(56.0));
+                                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                                        let lbl = ui.label(
+                                                            egui::RichText::new("OUT")
+                                                                .size(10.0)
+                                                                .color(theme::MUTED),
+                                                        );
+                                                        let resp = trim_input(
+                                                            ui,
+                                                            &mut end,
+                                                            ("trim-out", clip.id.0),
+                                                            lbl.id,
+                                                        );
+                                                        self.controls.insert("trim-out", resp.rect);
+                                                        if resp.changed() {
+                                                            self.trim(None, Some(end));
+                                                        }
+                                                    });
+                                            },
+                                        );
                                     });
 
                                     // 2-column Before / After quick-trim icon pair
@@ -3509,36 +3645,60 @@ impl EditorApp {
                                         }
                                     });
 
-                                    // Recessed Clip Length summary pill
-                                    egui::Frame::new()
-                                        .fill(theme::RAIL)
-                                        .stroke(Stroke::new(1.0, theme::BORDER))
-                                        .corner_radius(egui::CornerRadius::same(8))
-                                        .inner_margin(egui::Margin::symmetric(10, 7))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new("CLIP LENGTH")
-                                                        .size(10.5)
-                                                        .color(theme::MUTED),
-                                                );
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.label(
-                                                            egui::RichText::new(time(
-                                                                clip.duration(),
-                                                            ))
-                                                            .monospace()
-                                                            .size(12.2)
-                                                            .color(theme::ACCENT_SOFT),
-                                                        );
-                                                    },
-                                                );
-                                            });
+                                    // Recessed Clip Length summary pill (exact single-axis optical centering).
+                                    let len_w = ui.available_width();
+                                    let (len_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(len_w, 30.0),
+                                        Sense::hover(),
+                                    );
+                                    if ui.is_rect_visible(len_rect) {
+                                        let p = ui.painter();
+                                        let ppp = ui.pixels_per_point();
+                                        p.rect(
+                                            len_rect,
+                                            8.0,
+                                            theme::RAIL,
+                                            Stroke::new(1.0, theme::BORDER),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        let cy = len_rect.center().y;
+                                        let lbl_font = FontId::proportional(10.5);
+                                        let lbl_cap = theme::cap_center_y(ui, lbl_font.clone());
+                                        let lbl_g = ui.fonts(|f| {
+                                            f.layout_no_wrap(
+                                                "CLIP LENGTH".into(),
+                                                lbl_font,
+                                                theme::MUTED,
+                                            )
                                         });
+                                        p.galley(
+                                            Pos2::new(
+                                                ((len_rect.left() + 10.0) * ppp).round() / ppp,
+                                                ((cy - lbl_cap) * ppp).round() / ppp,
+                                            ),
+                                            lbl_g,
+                                            theme::MUTED,
+                                        );
+                                        let val_font = FontId::monospace(12.2);
+                                        let val_cap = theme::cap_center_y(ui, val_font.clone());
+                                        let val_g = ui.fonts(|f| {
+                                            f.layout_no_wrap(
+                                                time(clip.duration()),
+                                                val_font,
+                                                theme::ACCENT_SOFT,
+                                            )
+                                        });
+                                        let val_w = val_g.size().x;
+                                        p.galley(
+                                            Pos2::new(
+                                                ((len_rect.right() - 10.0 - val_w) * ppp).round()
+                                                    / ppp,
+                                                ((cy - val_cap) * ppp).round() / ppp,
+                                            ),
+                                            val_g,
+                                            theme::ACCENT_SOFT,
+                                        );
+                                    }
 
                                     theme::hairline(ui);
                                     let full_w = ui.available_width();
@@ -5426,7 +5586,15 @@ impl eframe::App for EditorApp {
         }
         // Verification observes the final Windows region for this frame.
         self.verify(ctx);
-        let title = format!("Simple Video Editor {}", env!("CARGO_PKG_VERSION"));
+        let project_name = self.project_display_name();
+        let title = if project_name == "Untitled" {
+            format!("Simple Video Editor {}", env!("CARGO_PKG_VERSION"))
+        } else {
+            format!(
+                "{project_name} — Simple Video Editor {}",
+                env!("CARGO_PKG_VERSION")
+            )
+        };
         if title != self.window_title {
             self.window_title.clone_from(&title);
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
@@ -5670,6 +5838,33 @@ fn read_thumbnail(path: PathBuf) -> media_engine::Result<image::DynamicImage> {
 fn time(seconds: f64) -> String {
     let ms = (seconds.max(0.0) * 1000.0).round() as u64;
     format!("{:02}:{:02}.{:03}", ms / 60000, ms / 1000 % 60, ms % 1000)
+}
+fn ruler_time(seconds: f64, step: f32) -> String {
+    if step >= 1.0 {
+        let total = seconds.max(0.0).round() as u64;
+        if total >= 3600 {
+            format!(
+                "{}:{:02}:{:02}",
+                total / 3600,
+                (total / 60) % 60,
+                total % 60
+            )
+        } else {
+            format!("{:02}:{:02}", total / 60, total % 60)
+        }
+    } else {
+        let tenths = (seconds.max(0.0) * 10.0).round() as u64;
+        if tenths.is_multiple_of(10) {
+            format!("{:02}:{:02}", tenths / 600, (tenths / 10) % 60)
+        } else {
+            format!(
+                "{:02}:{:02}.{}",
+                tenths / 600,
+                (tenths / 10) % 60,
+                tenths % 10
+            )
+        }
+    }
 }
 #[cfg(test)]
 mod accessibility_tests {
