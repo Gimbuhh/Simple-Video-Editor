@@ -380,10 +380,16 @@ pub fn wait_for_new_clip(directory: &Path, timeout: Duration) -> Option<PathBuf>
             .max_by_key(|(_, (_, modified))| *modified);
 
         if let Some((path, (len, _))) = newest {
-            let readable = fs::File::open(&path).is_ok();
+            // Opening read-only with share_mode(0) succeeds only once Shadowplay
+            // has closed its write handle, without modifying the recording.
+            let finalized = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .is_ok();
             match &mut tracked {
                 Some((prev_path, prev_len, stable_ticks)) if *prev_path == path => {
-                    if len == *prev_len && readable {
+                    if len == *prev_len && finalized {
                         *stable_ticks += 1;
                         if *stable_ticks >= 2 {
                             return Some(path);
@@ -400,12 +406,16 @@ pub fn wait_for_new_clip(directory: &Path, timeout: Duration) -> Option<PathBuf>
         }
 
         if Instant::now() >= deadline {
-            // If we tracked a readable non-empty file that stabilized right at
-            // the deadline, accept it; otherwise exit silently.
+            // If we tracked a finalized non-empty file right at the deadline,
+            // accept it; otherwise exit silently.
             if let Some((path, len, stable_ticks)) = tracked
                 && len > 0
                 && stable_ticks >= 1
-                && fs::File::open(&path).is_ok()
+                && fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&path)
+                    .is_ok()
             {
                 return Some(path);
             }
