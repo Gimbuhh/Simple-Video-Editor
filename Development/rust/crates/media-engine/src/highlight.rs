@@ -33,7 +33,7 @@ const MAX_ANALYZED_SECONDS: f64 = 4.0 * 3600.0;
 const MIN_ANALYZED_SECONDS: f64 = 15.0;
 const MIN_AUDIBLE_TRACK_P95_DB: f32 = -34.0;
 const MIN_AUDIBLE_ARC_PEAK_DB: f32 = -28.0;
-const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v2.2";
+const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v2.3";
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -1067,7 +1067,7 @@ pub(crate) fn analyze_features(
             let gap_cut = scene_cut[prev.1..start].iter().any(|&c| c);
             let speech_bridged =
                 gap > 0 && vad[prev.1..start].iter().filter(|&&v| v > 0.25).count() * 3 >= gap;
-            let max_gap = if speech_bridged { 55 } else { 45 };
+            let max_gap = if speech_bridged { 65 } else { 55 };
             if gap <= max_gap && !gap_static && !gap_cut {
                 prev.1 = prev.1.max(end);
                 continue;
@@ -1208,7 +1208,7 @@ pub(crate) fn analyze_features(
         .max_by(|a, b| a.score.total_cmp(&b.score))
         .cloned();
 
-    let Some(best) = best else {
+    let Some(mut best) = best else {
         let top_rejected = candidates
             .iter()
             .max_by(|a, b| a.score.total_cmp(&b.score))
@@ -1216,6 +1216,49 @@ pub(crate) fn analyze_features(
             .unwrap_or("No clear highlight found");
         return abstain(top_rejected, candidates_considered);
     };
+
+    // 7b. Multi-phase engagement chaining: in longer gameplay replays (e.g. a
+    //     3-minute Instant Replay), a single fight often starts with an opening
+    //     exchange, pauses 5-14 s for repositioning/reloading on live video,
+    //     and finishes with the climax. Include immediately preceding live
+    //     action arcs that belong to the same continuous engagement while
+    //     keeping the total suggestion bounded.
+    if has_audio && total_duration >= 45.0 {
+        let max_chain_bins = ((total_duration * 0.45).min(45.0) / BIN_SECONDS).round() as usize;
+        let max_phase_gap_bins = if total_duration >= 90.0 { 220 } else { 140 };
+        let mut preceding: Vec<&CandidateArc> = candidates
+            .iter()
+            .filter(|c| {
+                c.core_end <= best.core_start
+                    && c.arc_peak_rms_db >= MIN_AUDIBLE_ARC_PEAK_DB
+                    && c.live_video_ratio >= 0.80
+                    && c.audio_evidence >= 0.30
+                    && c.video_evidence >= 0.35
+            })
+            .collect();
+        preceding.sort_by(|a, b| b.core_end.cmp(&a.core_end));
+        for prev in preceding {
+            let gap = best.core_start.saturating_sub(prev.core_end);
+            if gap > max_phase_gap_bins {
+                break;
+            }
+            let chained_len = best.core_end.saturating_sub(prev.core_start);
+            if chained_len > max_chain_bins {
+                break;
+            }
+            let gap_static = gap > 0
+                && static_frame[prev.core_end..best.core_start]
+                    .iter()
+                    .filter(|&&s| s)
+                    .count()
+                    * 3
+                    >= gap;
+            if gap_static {
+                break;
+            }
+            best.core_start = prev.core_start;
+        }
+    }
 
     // 8. Dialogue-safe & aftermath-aware boundary refinement.
     let (start_bin, end_bin) = refine_boundaries(
