@@ -9,9 +9,11 @@
   - Accepting applies one undoable trim anchored in place so standalone clips start cleanly without a leading black gap, while preserving other timeline sections, gaps, and independent audio items.
   - Low-confidence, static, quiet, or short recordings (under 15 seconds) abstain cleanly instead of proposing a noisy cut. Analysis runs entirely on your PC with no uploads and caches results under the generated preview cache.
 - **Background launch and Stream Deck workflow** opens newly saved capture clips without interrupting active gameplay.
+  - Open **… → Stream Deck setup…** inside the editor to auto-detect your Shadowplay or Windows Videos capture folder and create a ready-to-pick Desktop shortcut or copy the launch command with zero manual path editing.
   - Launching `Simple Video Editor.exe` with `--background` starts minimized and inactive on the taskbar, deferring video preview, audio output, and thumbnail extraction until you switch to the window.
-  - Passing `--watch-new-clip <folder>` (with optional `--watch-timeout <seconds>`) waits quietly for a newly saved Shadowplay or capture recording in that folder or its game subfolders, exiting silently if no new clip arrives.
+  - Passing `--watch-new-clip` (automatically using your Shadowplay or Windows Videos folder, or an optional custom folder, with optional `--watch-timeout <seconds>`) waits quietly for a newly saved capture recording in that folder or its game subfolders, exiting silently if no new clip arrives.
   - Passing `--add-to-timeline`, `--suggest-highlight`, or `--apply-suggestion` places the clip on the timeline and either stages the suggested highlight overlay or applies the undoable trim automatically (`Ctrl+Z` restores the full recording).
+  - Pressing the quick-clip button multiple times while Simple Video Editor is already running hands each new clip to the existing window and opens it in a separate tab instead of spawning duplicate windows. **File → New tab** also opens a blank tab, and the tab bar appears automatically once two or more tabs are open.
 
 ### Changed
 

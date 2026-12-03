@@ -49,11 +49,18 @@ impl EditorApp {
                 if test.started.elapsed() > Duration::from_secs(60) {
                     return Err(format!("Filename startup timed out: {}", self.message).into());
                 }
+                let expect_tabs: usize = std::env::var("SVE_VERIFY_EXPECT_TABS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1);
                 if self.tools.is_none()
                     || self.busy
                     || !self.startup_paths.is_empty()
                     || self.startup_suggest_highlight
                     || self.highlight.pending.is_some()
+                    || self.incoming_tab_jobs > 0
+                    || !self.pending_incoming.is_empty()
+                    || self.tab_order.len() < expect_tabs
                     || test.phase == 7
                 {
                     return Ok(());
@@ -143,6 +150,8 @@ impl EditorApp {
                             }
                         }
                         let state = serde_json::json!({
+                            "tabCount": self.tab_order.len(),
+                            "tabs": self.tab_summaries(),
                             "clips": self.editor.timeline().clips().iter().map(|c| serde_json::json!({
                                 "timelineStart": c.timeline_start,
                                 "sourceIn": c.source_in,

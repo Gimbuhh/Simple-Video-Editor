@@ -2,14 +2,21 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fs,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const DEFAULT_WATCH_TIMEOUT_SECS: u64 = 15;
 const RECENT_CLIP_WINDOW: Duration = Duration::from_secs(4);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(300);
 const MAX_WATCH_DEPTH: usize = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WatchTarget {
+    Auto,
+    Directory(PathBuf),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchOptions {
@@ -19,7 +26,7 @@ pub struct LaunchOptions {
     pub suggest_highlight: bool,
     pub apply_suggestion: bool,
     pub software_preview: bool,
-    pub watch_new_clip: Option<PathBuf>,
+    pub watch_new_clip: Option<WatchTarget>,
     pub watch_timeout_secs: u64,
 }
 
@@ -80,9 +87,22 @@ pub fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> LaunchOpt
                     continue;
                 }
                 "--watch-new-clip" => {
-                    if let Some(dir) = args.next() {
-                        let path = PathBuf::from(dir);
-                        options.watch_new_clip = Some(std::path::absolute(&path).unwrap_or(path));
+                    let has_explicit_dir = args.peek().is_some_and(|next| {
+                        let next_str = next.to_string_lossy();
+                        !next_str.starts_with("--")
+                    });
+                    if has_explicit_dir && let Some(dir) = args.next() {
+                        let text = dir.to_string_lossy();
+                        if text.eq_ignore_ascii_case("auto") {
+                            options.watch_new_clip = Some(WatchTarget::Auto);
+                        } else {
+                            let path = PathBuf::from(dir);
+                            options.watch_new_clip = Some(WatchTarget::Directory(
+                                std::path::absolute(&path).unwrap_or(path),
+                            ));
+                        }
+                    } else {
+                        options.watch_new_clip = Some(WatchTarget::Auto);
                     }
                     continue;
                 }
@@ -114,6 +134,169 @@ pub fn paths(arguments: impl IntoIterator<Item = OsString>) -> Vec<PathBuf> {
 pub fn is_project(path: &Path) -> bool {
     path.extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("sveproject"))
+}
+
+/// Build portable CLI arguments for the Quick-clip / Stream Deck workflow.
+/// Omit the folder when auto-detection is used so no personal paths appear.
+pub fn quick_clip_arguments(custom_folder: Option<&Path>, auto_apply: bool) -> String {
+    let mode = if auto_apply {
+        "--apply-suggestion"
+    } else {
+        "--suggest-highlight"
+    };
+    match custom_folder {
+        Some(folder) => format!(
+            "--background --watch-new-clip \"{}\" {mode}",
+            folder.display()
+        ),
+        None => format!("--background --watch-new-clip {mode}"),
+    }
+}
+
+/// Build the full quoted command line for Stream Deck's System -> Open action.
+pub fn quick_clip_command(exe: &Path, custom_folder: Option<&Path>, auto_apply: bool) -> String {
+    format!(
+        "\"{}\" {}",
+        exe.display(),
+        quick_clip_arguments(custom_folder, auto_apply)
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncomingClipRequest {
+    pub path: PathBuf,
+    pub add_to_timeline: bool,
+    pub suggest_highlight: bool,
+    pub apply_suggestion: bool,
+}
+
+pub fn quick_clip_inbox_root() -> Option<PathBuf> {
+    if let Some(override_dir) = std::env::var_os("SVE_QUICK_CLIP_INBOX_DIR")
+        && !override_dir.is_empty()
+    {
+        return Some(PathBuf::from(override_dir));
+    }
+    std::env::var_os("LOCALAPPDATA").map(|base| {
+        PathBuf::from(base)
+            .join("SimpleVideoEditor")
+            .join("quick-clip")
+    })
+}
+
+pub struct QuickClipHost {
+    _lock: fs::File,
+    inbox_dir: PathBuf,
+}
+
+impl QuickClipHost {
+    /// Claim exclusive host ownership for incoming Quick-clip handoffs.
+    /// Windows releases the file lock automatically if the process exits or crashes.
+    pub fn try_claim(root: &Path) -> Option<Self> {
+        let inbox_dir = root.join("inbox");
+        fs::create_dir_all(&inbox_dir).ok()?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(root.join("host.lock"))
+            .ok()?;
+        Some(Self {
+            _lock: lock,
+            inbox_dir,
+        })
+    }
+
+    pub fn drain_requests(&self) -> Vec<IncomingClipRequest> {
+        let Ok(entries) = fs::read_dir(&self.inbox_dir) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            })
+            .collect();
+        files.sort();
+        let mut requests = Vec::new();
+        for file in files {
+            let Ok(bytes) = fs::read(&file) else {
+                continue;
+            };
+            let _ = fs::remove_file(&file);
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && let Some(path) = value.get("path").and_then(|v| v.as_str())
+            {
+                requests.push(IncomingClipRequest {
+                    path: PathBuf::from(path),
+                    add_to_timeline: value
+                        .get("addToTimeline")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true),
+                    suggest_highlight: value
+                        .get("suggestHighlight")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    apply_suggestion: value
+                        .get("applySuggestion")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                });
+            }
+        }
+        requests
+    }
+}
+
+/// Hand an incoming clip off to an already-running Simple Video Editor instance.
+/// Returns `true` if a live host received the request, `false` if no host is running.
+pub fn try_handoff(root: &Path, request: &IncomingClipRequest) -> bool {
+    let lock_path = root.join("host.lock");
+    match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&lock_path)
+    {
+        // Either no lock file exists or we acquired it exclusively -> no live host.
+        Ok(_) => return false,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => {}
+    }
+    let inbox = root.join("inbox");
+    if fs::create_dir_all(&inbox).is_err() {
+        return false;
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let id = format!(
+        "{stamp:032}-{}-{}",
+        std::process::id(),
+        project_store::unique_id()
+    );
+    let tmp = inbox.join(format!("{id}.tmp"));
+    let final_path = inbox.join(format!("{id}.json"));
+    let payload = serde_json::json!({
+        "path": request.path.to_string_lossy(),
+        "addToTimeline": request.add_to_timeline,
+        "suggestHighlight": request.suggest_highlight,
+        "applySuggestion": request.apply_suggestion,
+    });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return false;
+    };
+    if fs::write(&tmp, bytes).is_err() {
+        return false;
+    }
+    if fs::rename(&tmp, &final_path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    true
 }
 
 fn is_watchable_video(path: &Path) -> bool {
@@ -279,11 +462,49 @@ mod tests {
         assert!(opts.add_to_timeline);
         assert!(opts.suggest_highlight);
         assert!(opts.apply_suggestion);
-        assert_eq!(opts.watch_new_clip, Some(PathBuf::from("C:/Captures")));
+        assert_eq!(
+            opts.watch_new_clip,
+            Some(WatchTarget::Directory(PathBuf::from("C:/Captures")))
+        );
         assert_eq!(opts.watch_timeout_secs, 25);
         assert_eq!(
             opts.paths,
             vec![std::env::current_dir().unwrap().join("clip one.mp4")]
+        );
+    }
+
+    #[test]
+    fn watch_new_clip_defaults_to_auto_without_requiring_a_folder() {
+        let bare = parse_options(
+            ["--background", "--watch-new-clip", "--apply-suggestion"]
+                .into_iter()
+                .map(OsString::from),
+        );
+        assert_eq!(bare.watch_new_clip, Some(WatchTarget::Auto));
+        assert!(bare.background);
+        assert!(bare.apply_suggestion);
+
+        let explicit_auto = parse_options(
+            [
+                "--background",
+                "--watch-new-clip",
+                "auto",
+                "--suggest-highlight",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        );
+        assert_eq!(explicit_auto.watch_new_clip, Some(WatchTarget::Auto));
+        assert!(explicit_auto.suggest_highlight);
+        assert!(!explicit_auto.apply_suggestion);
+
+        assert_eq!(
+            quick_clip_arguments(None, true),
+            "--background --watch-new-clip --apply-suggestion"
+        );
+        assert_eq!(
+            quick_clip_arguments(Some(Path::new(r"D:\Captures")), false),
+            r#"--background --watch-new-clip "D:\Captures" --suggest-highlight"#
         );
     }
 
@@ -311,6 +532,30 @@ mod tests {
         writer.join().unwrap();
         assert_eq!(found.as_deref(), Some(target.as_path()));
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn quick_clip_host_lock_hands_off_requests_only_while_live() {
+        let root =
+            std::env::temp_dir().join(format!("sve-handoff-test-{}", project_store::unique_id()));
+        let request = IncomingClipRequest {
+            path: PathBuf::from("E:/Shadowplay Clips/ARC Raiders/Instant Replay.mp4"),
+            add_to_timeline: true,
+            suggest_highlight: true,
+            apply_suggestion: true,
+        };
+        assert!(!try_handoff(&root, &request));
+
+        let host = QuickClipHost::try_claim(&root).expect("First host should claim lock");
+        assert!(QuickClipHost::try_claim(&root).is_none());
+        assert!(try_handoff(&root, &request));
+        let drained = host.drain_requests();
+        assert_eq!(drained, vec![request.clone()]);
+        assert!(host.drain_requests().is_empty());
+
+        drop(host);
+        assert!(!try_handoff(&root, &request));
         let _ = fs::remove_dir_all(&root);
     }
 }

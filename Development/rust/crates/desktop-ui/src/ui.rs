@@ -5,6 +5,8 @@ mod clip_actions;
 mod highlight;
 mod interaction_verification;
 mod preview_benchmark;
+mod quick_clip;
+mod tabs;
 mod theme;
 mod thumbnails;
 use crate::playback::{Playback, Request};
@@ -40,6 +42,8 @@ enum Event {
         clip_out: f64,
         result: Result<media_engine::HighlightReport, String>,
     },
+    IncomingClip(crate::startup::IncomingClipRequest),
+    IncomingTabReady(Result<tabs::PreparedTab, String>),
 }
 #[derive(Clone)]
 struct EventSender {
@@ -149,11 +153,20 @@ pub struct EditorApp {
     timeline_drop: Option<(Rect, f32, f32)>,
     window_title: String,
     highlight: highlight::HighlightState,
+    quick_clip: quick_clip::QuickClipDialog,
+    active_tab_id: u64,
+    next_tab_id: u64,
+    tab_order: Vec<u64>,
+    inactive_tabs: BTreeMap<u64, tabs::TabSlot>,
+    inbox_stop: Cancel,
+    pending_incoming: Vec<crate::startup::IncomingClipRequest>,
+    incoming_tab_jobs: usize,
 }
 impl EditorApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         launch: crate::startup::LaunchOptions,
+        quick_clip_host: Option<crate::startup::QuickClipHost>,
     ) -> media_engine::Result<Self> {
         let owner = match cc.window_handle()?.as_raw() {
             raw_window_handle::RawWindowHandle::Win32(h) => h.hwnd.get(),
@@ -189,11 +202,32 @@ impl EditorApp {
         };
         let sender = tx.clone();
         let cache = data.join("cache");
-        let job = std::thread::spawn(move || {
+        let mut jobs = vec![std::thread::spawn(move || {
             let _ = sender.send(Event::Tools(
                 Tools::discover(cache).map_err(|e| e.to_string()),
             ));
-        });
+        })];
+        let inbox_stop = uncancelled();
+        if let Some(host) = quick_clip_host {
+            let stop = inbox_stop.clone();
+            let sender = tx.clone();
+            jobs.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    for request in host.drain_requests() {
+                        if !sender.send(Event::IncomingClip(request)) {
+                            return;
+                        }
+                    }
+                    // Sleep in short slices so shutdown exits immediately.
+                    for _ in 0..8 {
+                        if stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }));
+        }
         Ok(Self {
             playback: None,
             audio_playback: None,
@@ -206,7 +240,7 @@ impl EditorApp {
             tools: None,
             tx,
             rx,
-            jobs: vec![job],
+            jobs,
             cancel: uncancelled(),
             busy: false,
             exporting: false,
@@ -263,6 +297,14 @@ impl EditorApp {
             timeline_drop: None,
             window_title: String::new(),
             highlight: highlight::HighlightState::default(),
+            quick_clip: quick_clip::QuickClipDialog::default(),
+            active_tab_id: 1,
+            next_tab_id: 1,
+            tab_order: vec![1],
+            inactive_tabs: BTreeMap::new(),
+            inbox_stop,
+            pending_incoming: Vec::new(),
+            incoming_tab_jobs: 0,
         })
     }
     fn dirty(&self) -> bool {
@@ -1174,6 +1216,10 @@ impl EditorApp {
                     Ok(tools) => {
                         self.tools = Some(tools);
                         self.message.clear();
+                        let queued = std::mem::take(&mut self.pending_incoming);
+                        for request in queued {
+                            self.spawn_incoming_clip_tab(request);
+                        }
                     }
                     Err(e) => self.fail(e),
                 },
@@ -1381,6 +1427,12 @@ impl EditorApp {
                         job_id, clip_id, source_id, clip_in, clip_out, result,
                     );
                 }
+                Event::IncomingClip(request) => {
+                    self.spawn_incoming_clip_tab(request);
+                }
+                Event::IncomingTabReady(result) => {
+                    self.handle_incoming_tab_ready(result);
+                }
             }
         }
         self.sync_highlight_validity();
@@ -1409,6 +1461,17 @@ impl EditorApp {
                             .clicked()
                         {
                             self.new_project();
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.busy && !self.exporting,
+                                egui::Button::new("New tab"),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.new_tab();
                             ui.close();
                         }
                         let open = ui.add_enabled(
@@ -1552,6 +1615,15 @@ impl EditorApp {
                 let protected = self.editor.metadata().sources.iter().map(|s|PathBuf::from(&s.path)).collect::<Vec<_>>();
                 let tx = self.tx.clone();
                 self.jobs.push(std::thread::spawn(move || {let _ = tx.send(Event::Cache(tools.clear_cache(&protected).map_err(|e|e.to_string())));}));
+                ui.close();
+            }
+            ui.separator();
+            let quick_clip = ui
+                .add_enabled(!self.busy, egui::Button::new("Stream Deck setup…"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Create a Desktop shortcut or copy the background launch command for Stream Deck and Shadowplay.");
+            if quick_clip.clicked() {
+                self.open_quick_clip_setup();
                 ui.close();
             }
         }).response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("More options");
@@ -2884,7 +2956,7 @@ impl EditorApp {
                     && status.presentation_key.as_ref() == Some(&expected_key)
                     && status.error.is_none()
                     && self.startup_recovery.is_none();
-                let visible = visible && self.relink.is_none();
+                let visible = visible && self.relink.is_none() && !self.quick_clip.open;
                 let scale = ctx.pixels_per_point();
                 self.video.layout(
                     (rect.left() * scale).round() as i32,
@@ -3327,7 +3399,7 @@ impl EditorApp {
             }
             return;
         }
-        if self.relink.is_some() || self.startup_recovery.is_some() {
+        if self.relink.is_some() || self.startup_recovery.is_some() || self.quick_clip.open {
             return;
         }
         if egui::Popup::is_any_open(ctx) {
@@ -3524,6 +3596,7 @@ impl eframe::App for EditorApp {
                 && (self.tools.is_none()
                     || self.busy
                     || self.highlight.pending.is_some()
+                    || self.incoming_tab_jobs > 0
                     || !self.startup_paths.is_empty())
             {
                 ctx.request_repaint_after(Duration::from_millis(100));
@@ -3549,6 +3622,7 @@ impl eframe::App for EditorApp {
         }
         self.shortcuts(ctx);
         self.top(ctx);
+        self.tab_bar(ctx);
         self.controls.remove("drag-thumbnail");
         if !self.background_launch
             && self.timeline_thumbnails.is_none()
@@ -3573,6 +3647,7 @@ impl eframe::App for EditorApp {
         if !self.background_launch {
             self.playback(ctx);
         }
+        self.quick_clip_modal(ctx);
         if let Some((path, missing, mut replacements)) = self.relink.take() {
             let mut keep = true;
             let mut load = false;
@@ -3669,9 +3744,10 @@ impl eframe::App for EditorApp {
             if self.busy {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.message = "Cancel the active operation before closing".into();
-            } else if self.discard() {
+            } else if self.discard_all_tabs() {
                 self.close_approved = true;
                 self.cancel.store(true, Ordering::Release);
+                self.inbox_stop.store(true, Ordering::Release);
                 self.recovery.clear();
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -3734,7 +3810,11 @@ impl eframe::App for EditorApp {
 impl Drop for EditorApp {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        self.inbox_stop.store(true, Ordering::Release);
         self.highlight.cancel_pending();
+        for tab in self.inactive_tabs.values_mut() {
+            tab.highlight.cancel_pending();
+        }
         drop(self.playback.take());
         drop(self.audio_playback.take());
         for job in self.jobs.drain(..) {

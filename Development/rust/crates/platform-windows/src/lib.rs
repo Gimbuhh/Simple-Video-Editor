@@ -371,6 +371,188 @@ pub fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn known_folder(folder_id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::SHGetKnownFolderPath};
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `folder_id` is a valid known-folder GUID and `raw` is freed via
+    // `CoTaskMemFree` when `SHGetKnownFolderPath` succeeds.
+    let hr = unsafe { SHGetKnownFolderPath(folder_id, 0, 0, &mut raw) };
+    if hr != 0 || raw.is_null() {
+        return None;
+    }
+    let path = unsafe {
+        let mut len = 0usize;
+        while *raw.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(raw, len);
+        let os = std::ffi::OsString::from_wide(slice);
+        CoTaskMemFree(raw.cast());
+        PathBuf::from(os)
+    };
+    path.is_dir().then_some(path)
+}
+
+/// Read NVIDIA Shadowplay's configured capture folder from HKCU when present.
+pub fn shadowplay_capture_directory() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::*;
+    let subkey = wide(std::ffi::OsStr::new(
+        r"Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS",
+    ));
+    let value_name = wide(std::ffi::OsStr::new("DefaultPathW"));
+    let mut key: HKEY = 0;
+    // SAFETY: NUL-terminated UTF-16 subkey under HKCU, opened read-only.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+        return None;
+    }
+    let mut kind = 0u32;
+    let mut size = 0u32;
+    let query_result = unsafe {
+        RegQueryValueExW(
+            key,
+            value_name.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if query_result != 0 || size == 0 || size > 65536 {
+        unsafe {
+            RegCloseKey(key);
+        }
+        return None;
+    }
+    let mut bytes = vec![0u8; size as usize];
+    let read_result = unsafe {
+        RegQueryValueExW(
+            key,
+            value_name.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            bytes.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    unsafe {
+        RegCloseKey(key);
+    }
+    if read_result != 0 || !matches!(kind, REG_BINARY | REG_SZ | REG_EXPAND_SZ) {
+        return None;
+    }
+    bytes.truncate(size as usize);
+    let mut units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect();
+    if let Some(nul) = units.iter().position(|&c| c == 0) {
+        units.truncate(nul);
+    }
+    if units.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&units));
+    path.is_dir().then_some(path)
+}
+
+/// Return the current Windows user's Videos folder (respecting moved libraries).
+pub fn known_videos_directory() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Videos).or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .map(|home| PathBuf::from(home).join("Videos"))
+            .filter(|p| p.is_dir())
+    })
+}
+
+/// Auto-detect the best default capture folder for this PC: NVIDIA Shadowplay's
+/// configured recording directory if present, otherwise Windows Videos.
+pub fn default_capture_directory() -> Option<PathBuf> {
+    shadowplay_capture_directory().or_else(known_videos_directory)
+}
+
+/// Return the current Windows user's Desktop folder (including OneDrive Desktop).
+pub fn desktop_directory() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop).or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .map(|home| PathBuf::from(home).join("Desktop"))
+            .filter(|p| p.is_dir())
+    })
+}
+
+/// Open a native Windows folder picker dialog.
+pub fn choose_folder(owner: isize, title: &str) -> io::Result<Option<PathBuf>> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);\
+$s=New-Object -ComObject Shell.Application;\
+$f=$s.BrowseForFolder([int]$env:SVE_OWNER,$env:SVE_TITLE,0x0041,0);\
+if($f -and $f.Self -and $f.Self.Path){[Console]::Write($f.Self.Path)}";
+    let output = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .env("SVE_OWNER", owner.to_string())
+        .env("SVE_TITLE", title)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("Windows could not open the folder picker"));
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(PathBuf::from(text)))
+    }
+}
+
+/// Create a Windows `.lnk` shortcut silently without flashing a console window.
+pub fn create_shortcut(
+    shortcut_path: &Path,
+    target_exe: &Path,
+    arguments: &str,
+    working_dir: &Path,
+    description: &str,
+) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:SVE_LNK_PATH);\
+$s.TargetPath=$env:SVE_LNK_TARGET;\
+$s.Arguments=$env:SVE_LNK_ARGS;\
+$s.WorkingDirectory=$env:SVE_LNK_WORKDIR;\
+$s.IconLocation=$env:SVE_LNK_TARGET+',0';\
+$s.Description=$env:SVE_LNK_DESC;\
+$s.Save()";
+    let status = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .env("SVE_LNK_PATH", shortcut_path)
+        .env("SVE_LNK_TARGET", target_exe)
+        .env("SVE_LNK_ARGS", arguments)
+        .env("SVE_LNK_WORKDIR", working_dir)
+        .env("SVE_LNK_DESC", description)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other("Windows could not create the shortcut"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod video_region_tests {
     use super::*;
@@ -429,5 +611,31 @@ mod video_region_tests {
         assert!(video.visible_at(130, 100).unwrap());
         video.layout(10, 20, 800, 400, false);
         assert!(!video.visible_at(350, 150).unwrap());
+    }
+
+    #[test]
+    fn known_folders_and_shortcut_creation_work_without_hardcoded_paths() {
+        let videos = known_videos_directory().expect("Windows Videos folder should resolve");
+        assert!(videos.is_dir());
+        let desktop = desktop_directory().expect("Windows Desktop folder should resolve");
+        assert!(desktop.is_dir());
+        let default_capture = default_capture_directory().expect("Default capture folder");
+        assert!(default_capture.is_dir());
+
+        let temp_lnk =
+            std::env::temp_dir().join(format!("sve-shortcut-test-{}.lnk", std::process::id()));
+        let exe = std::env::current_exe().unwrap();
+        let dir = exe.parent().unwrap();
+        create_shortcut(
+            &temp_lnk,
+            &exe,
+            "--background --watch-new-clip --apply-suggestion",
+            dir,
+            "Simple Video Editor shortcut test",
+        )
+        .unwrap();
+        let meta = std::fs::metadata(&temp_lnk).unwrap();
+        assert!(meta.len() > 64);
+        let _ = std::fs::remove_file(&temp_lnk);
     }
 }

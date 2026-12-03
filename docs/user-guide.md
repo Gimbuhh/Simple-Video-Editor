@@ -43,25 +43,30 @@ If a recording is static, quiet, already tightly trimmed, or continuously active
 
 You can trigger an Instant Replay capture and have Simple Video Editor prepare the new clip quietly in the background without stealing focus from a fullscreen or borderless game.
 
-Supported launch flags on `Simple Video Editor.exe`:
+### Easy setup (no manual paths needed)
+
+1. Open Simple Video Editor, click **…** (More options) at the top right, and choose **Stream Deck setup…**.
+2. Simple Video Editor automatically detects your NVIDIA Shadowplay recording folder (falling back to your Windows Videos folder), or you can click **Choose folder…** to pick a different folder.
+3. Choose whether caught clips should **Auto-trim to suggested highlight** (`Ctrl+Z` restores the full clip) or **Stage highlight overlay on the timeline for review**.
+4. Click **Create Desktop shortcut** (or **Copy command**).
+5. In the Elgato Stream Deck app, create a **Multi Action** with two steps:
+   - **System → Hotkey**: your NVIDIA Shadowplay **Save Instant Replay** shortcut (usually `Alt+F10`).
+   - **System → Open**: click **Browse** and pick the `Quick Clip - Simple Video Editor` shortcut on your Desktop (or paste the copied command).
+
+If Simple Video Editor is already running (minimized on your taskbar or open on another monitor), pressing the button again hands the new clip to the existing window and opens it in a **new tab** with its suggested trim ready, rather than launching duplicate windows. You can also open a blank tab anytime from **File → New tab**.
+
+### Command-line flags
+
+For custom scripts or shortcuts, `Simple Video Editor.exe` supports these flags directly:
 
 | Flag | Behavior |
 | --- | --- |
 | `--background` | Starts minimized and inactive on the taskbar, deferring video playback, audio output, waveforms, and filmstrips until you switch to the window. |
-| `--watch-new-clip <folder>` | Waits quietly before opening a window until a newly saved `.mp4`, `.mkv`, `.mov`, or `.m4v` recording finishes flushing inside `<folder>` or its game subfolders. Exits silently if no clip arrives within the timeout. |
+| `--watch-new-clip [folder]` | Waits quietly before opening a window until a newly saved `.mp4`, `.mkv`, `.mov`, or `.m4v` recording finishes flushing inside your auto-detected Shadowplay / Windows Videos folder (or an explicit `[folder]`) and its game subfolders. Exits silently if no clip arrives within the timeout. |
 | `--watch-timeout <seconds>` | Sets how long `--watch-new-clip` waits (default `15`, clamped to `1..120`). |
 | `--add-to-timeline` | Places imported startup recordings directly on the timeline starting at `0:00`. |
 | `--suggest-highlight` | Implies `--add-to-timeline` and stages a Suggested highlight overlay on the first timeline section once imported. |
 | `--apply-suggestion` | Implies `--suggest-highlight` and automatically applies the suggested trim when one is found. Pressing `Ctrl+Z` after switching to the editor immediately restores the full recording. |
-
-Example Elgato Stream Deck **Multi Action**:
-
-1. **Hotkey**: trigger your NVIDIA Shadowplay **Save Instant Replay** shortcut (for example `Alt+F10`).
-2. **System → Open** (or shortcut): launch `Simple Video Editor.exe` with arguments:
-   ```text
-   --background --watch-new-clip "C:\Users\<You>\Videos" --apply-suggestion
-   ```
-   Replace `--apply-suggestion` with `--suggest-highlight` if you prefer to review the amber overlay before accepting.
 
 Files written within the last few seconds before launch are included so launching right after the capture hotkey does not miss the new recording. If NVIDIA shows its overlay over the editor itself, see the [editor-only NVIDIA exclusion](nvidia-capture.md).
 
