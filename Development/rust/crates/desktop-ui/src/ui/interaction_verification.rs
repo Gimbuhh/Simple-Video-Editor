@@ -1588,7 +1588,7 @@ impl EditorApp {
                         }
                     }
                     122 => {
-                        if self.controls["audio-volume"].right() > ctx.screen_rect().right() {
+                        if self.controls["audio-volume"].right() > ctx.content_rect().right() {
                             return Err("Expanded inspector controls overflow the window".into());
                         }
                         ctx.send_viewport_cmd(
@@ -1856,7 +1856,7 @@ impl EditorApp {
                         test.phase = 61;
                     }
                     61 => {
-                        if (ctx.screen_rect().size() - test.layout_size()).length() < 3.0 {
+                        if (ctx.content_rect().size() - test.layout_size()).length() < 3.0 {
                             test.phase = 62;
                         }
                     }
@@ -1878,7 +1878,7 @@ impl EditorApp {
                     {
                         let rect = self.controls["preview"];
                         let viewport = self.controls["preview-viewport"];
-                        let screen = ctx.screen_rect();
+                        let screen = ctx.content_rect();
                         let output = self.preview_output();
                         let ppp = ctx.pixels_per_point();
                         let export = self.controls["export"];

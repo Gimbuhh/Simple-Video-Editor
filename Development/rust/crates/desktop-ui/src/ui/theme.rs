@@ -17,7 +17,6 @@ pub(super) const MUTED: Color32 = Color32::from_rgb(102, 111, 128);
 pub(super) const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
 pub(super) const ACCENT_SOFT: Color32 = Color32::from_rgb(96, 165, 250);
 pub(super) const PRIMARY: Color32 = Color32::from_rgb(37, 99, 235);
-const PRIMARY_TOP: Color32 = Color32::from_rgb(59, 130, 246);
 const PRIMARY_HOVER: Color32 = Color32::from_rgb(79, 143, 248);
 pub(super) const SELECTED: Color32 = Color32::from_rgb(24, 35, 54);
 pub(super) const AUDIO: Color32 = Color32::from_rgb(16, 22, 33);
@@ -326,7 +325,7 @@ pub(super) enum ButtonTone {
 /// font so mixed-case labels with or without descenders (`g`, `p`, `y`) sit on
 /// one uniform optical horizontal axis alongside vector icons.
 pub(super) fn cap_center_y(ui: &egui::Ui, font: FontId) -> f32 {
-    let ref_galley = ui.fonts(|f| f.layout_no_wrap("H".into(), font, TEXT));
+    let ref_galley = ui.fonts_mut(|f| f.layout_no_wrap("H".into(), font, TEXT));
     if ref_galley.mesh_bounds.is_positive() {
         ref_galley.mesh_bounds.center().y
     } else {
@@ -337,7 +336,7 @@ pub(super) fn cap_center_y(ui: &egui::Ui, font: FontId) -> f32 {
 /// Sleek, optically centered popup menu item row (replaces stock cramped menu buttons).
 pub(super) fn menu_item(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let font = ui.style().text_styles[&egui::TextStyle::Button].clone();
-    let galley = ui.fonts(|f| f.layout_no_wrap(label.to_owned(), font.clone(), TEXT));
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font.clone(), TEXT));
     let min_w = (galley.size().x + 24.0).max(168.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(min_w, 29.0), Sense::click());
     response.widget_info(|| {
@@ -519,40 +518,15 @@ pub(super) fn studio_button(
         };
         let painter = ui.painter();
         let draw_rect = rect.shrink(press_t * 0.6);
+        painter.rect(
+            draw_rect,
+            radius,
+            fill,
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
         if matches!(tone, ButtonTone::Primary) && enabled {
-            // Subtle vertical cobalt gradient + top specular sheen.
-            let top = lerp_color(PRIMARY_TOP, PRIMARY_HOVER, hover_t);
-            let bot = lerp_color(PRIMARY, PRIMARY_TOP, hover_t * 0.5);
-            painter.rect_filled(draw_rect, radius, bot);
-            let top_half = Rect::from_min_max(
-                draw_rect.min,
-                Pos2::new(draw_rect.right(), draw_rect.center().y),
-            );
-            painter.rect_filled(
-                top_half,
-                egui::CornerRadius {
-                    nw: radius as u8,
-                    ne: radius as u8,
-                    sw: 0,
-                    se: 0,
-                },
-                top.gamma_multiply(0.55),
-            );
-            painter.rect_stroke(
-                draw_rect,
-                radius,
-                Stroke::new(1.0, border),
-                egui::StrokeKind::Inside,
-            );
             paint_top_specular(painter, draw_rect, radius);
-        } else {
-            painter.rect(
-                draw_rect,
-                radius,
-                fill,
-                Stroke::new(1.0, border),
-                egui::StrokeKind::Inside,
-            );
         }
         let ppp = ui.pixels_per_point();
         let mut cursor_x = draw_rect.center().x - content_w * 0.5;

@@ -356,7 +356,7 @@ pub(super) fn drag_bounds(ctx: &egui::Context) -> Option<Rect> {
     egui::DragAndDrop::payload::<SourceId>(ctx)?;
     let pointer = ctx.input(|i| i.pointer.latest_pos())?;
     let size = Vec2::new(176.0, 126.0);
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     Some(Rect::from_min_size(
         (pointer + Vec2::new(14.0, 16.0))
             .min(screen.max - size)

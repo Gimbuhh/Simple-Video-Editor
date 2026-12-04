@@ -9,7 +9,7 @@ pub(super) struct QuickClipDialog {
     pub custom_folder: Option<PathBuf>,
     pub auto_apply: bool,
     pub status: Option<(String, bool)>, // (message, is_error)
-    pub icon_texture: Option<Option<egui::TextureHandle>>,
+    pub icon_texture: Option<(u32, Option<egui::TextureHandle>)>,
 }
 
 fn locate_stream_deck_icon() -> Option<PathBuf> {
@@ -42,29 +42,78 @@ fn reveal_in_explorer(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn load_keycap_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+fn load_keycap_texture(ctx: &egui::Context, target_px: u32) -> Option<egui::TextureHandle> {
     let path = locate_stream_deck_icon()?;
     let bytes = std::fs::read(path).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let img = image::load_from_memory(&bytes)
+        .ok()?
+        .resize_exact(target_px, target_px, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     Some(ctx.load_texture("stream-deck-keycap", color, egui::TextureOptions::LINEAR))
 }
 
 fn kbd_pill(ui: &mut egui::Ui, text: &str) {
-    egui::Frame::new()
-        .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
-        .corner_radius(egui::CornerRadius::same(5))
-        .inner_margin(egui::Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(text)
-                    .monospace()
-                    .size(11.5)
-                    .color(theme::TEXT),
-            );
-        });
+    let font = FontId::monospace(11.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), theme::TEXT);
+    let cap_y = theme::cap_center_y(ui, font);
+    let desired = Vec2::new((galley.size().x + 12.0).ceil(), 20.0);
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            5.0,
+            theme::SURFACE,
+            Stroke::new(1.0, theme::BORDER_STRONG),
+            egui::StrokeKind::Inside,
+        );
+        let ppp = ui.pixels_per_point();
+        let ink = if galley.mesh_bounds.is_positive() {
+            galley.mesh_bounds
+        } else {
+            galley.rect
+        };
+        let pos = Pos2::new(
+            ((rect.center().x - ink.center().x) * ppp).round() / ppp,
+            ((rect.center().y - cap_y) * ppp).round() / ppp,
+        );
+        painter.galley(pos, galley, theme::TEXT);
+    }
+}
+
+fn status_badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32, border: Color32) {
+    let font = FontId::proportional(11.2);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), fg);
+    let cap_y = theme::cap_center_y(ui, font);
+    let dot_d = 6.0;
+    let gap = 6.0;
+    let pad_x = 9.0;
+    let width = (pad_x * 2.0 + dot_d + gap + galley.size().x).ceil();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            11.0,
+            bg,
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        let dot_center = Pos2::new(rect.left() + pad_x + dot_d * 0.5, rect.center().y);
+        painter.circle_filled(dot_center, dot_d * 0.5, fg);
+        let ppp = ui.pixels_per_point();
+        let pos = Pos2::new(
+            ((rect.left() + pad_x + dot_d + gap) * ppp).round() / ppp,
+            ((rect.center().y - cap_y) * ppp).round() / ppp,
+        );
+        painter.galley(pos, galley, fg);
+    }
 }
 
 fn paint_step_circle(ui: &mut egui::Ui, num: &str) {
@@ -76,13 +125,22 @@ fn paint_step_circle(ui: &mut egui::Ui, num: &str) {
         theme::SELECTED,
         Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.55)),
     );
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        num,
-        FontId::proportional(11.0),
-        theme::ACCENT_SOFT,
+    let font = FontId::proportional(11.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(num.to_owned(), font.clone(), theme::ACCENT_SOFT);
+    let cap_y = theme::cap_center_y(ui, font);
+    let ink = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds
+    } else {
+        galley.rect
+    };
+    let ppp = ui.pixels_per_point();
+    let pos = Pos2::new(
+        ((rect.center().x - ink.center().x) * ppp).round() / ppp,
+        ((rect.center().y - cap_y) * ppp).round() / ppp,
     );
+    painter.galley(pos, galley, theme::ACCENT_SOFT);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -97,7 +155,7 @@ fn mode_option_card(
 ) -> egui::Response {
     let (rect, response) = ui
         .push_id(id_salt, |ui| {
-            ui.allocate_exact_size(Vec2::new(width, 84.0), Sense::click())
+            ui.allocate_exact_size(Vec2::new(width, 96.0), Sense::click())
         })
         .inner;
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -143,8 +201,9 @@ fn mode_option_card(
         if selected {
             theme::paint_top_specular(painter, rect, 10.0);
         }
-        let mut title_x = rect.left() + 12.0;
-        let title_y = rect.top() + 19.0;
+        let pad_x = 14.0;
+        let mut title_x = rect.left() + pad_x;
+        let title_y = rect.top() + 21.0;
         if amber {
             icons::paint(
                 painter,
@@ -157,17 +216,23 @@ fn mode_option_card(
                     theme::SECONDARY
                 },
             );
-            title_x += 16.0;
+            title_x += 17.0;
         }
-        painter.text(
-            Pos2::new(title_x, title_y),
-            Align2::LEFT_CENTER,
-            title,
-            FontId::new(13.0, egui::FontFamily::Name("ui-semibold".into())),
+        let title_font = FontId::new(13.0, egui::FontFamily::Name("ui-semibold".into()));
+        let title_galley =
+            painter.layout_no_wrap(title.to_owned(), title_font.clone(), theme::TEXT);
+        let title_cap = theme::cap_center_y(ui, title_font);
+        let ppp = ui.pixels_per_point();
+        painter.galley(
+            Pos2::new(
+                (title_x * ppp).round() / ppp,
+                ((title_y - title_cap) * ppp).round() / ppp,
+            ),
+            title_galley,
             theme::TEXT,
         );
         // Custom animated radio indicator on top right.
-        let dot_center = Pos2::new(rect.right() - 18.0, title_y);
+        let dot_center = Pos2::new(rect.right() - 19.0, title_y);
         painter.circle_stroke(
             dot_center,
             7.0,
@@ -176,16 +241,16 @@ fn mode_option_card(
         if sel_t > 0.02 {
             painter.circle_filled(dot_center, 3.6 * sel_t, accent);
         }
-        let desc_w = (rect.width() - 24.0).max(40.0);
+        let desc_w = (rect.width() - pad_x * 2.0).max(40.0);
         let desc_job = egui::text::LayoutJob::simple(
             description.to_owned(),
             FontId::proportional(11.8),
             theme::SECONDARY,
             desc_w,
         );
-        let desc_galley = ui.fonts(|f| f.layout_job(desc_job));
+        let desc_galley = ui.fonts_mut(|f| f.layout_job(desc_job));
         painter.galley(
-            Pos2::new(rect.left() + 12.0, rect.top() + 33.0),
+            Pos2::new(rect.left() + pad_x, rect.top() + 38.0),
             desc_galley,
             theme::SECONDARY,
         );
@@ -208,8 +273,14 @@ impl EditorApp {
             self.quick_clip.open = false;
             return;
         }
-        if self.quick_clip.icon_texture.is_none() {
-            self.quick_clip.icon_texture = Some(load_keycap_texture(ctx));
+        let target_px = (40.0 * ctx.pixels_per_point()).round().clamp(40.0, 160.0) as u32;
+        if self
+            .quick_clip
+            .icon_texture
+            .as_ref()
+            .is_none_or(|(px, _)| *px != target_px)
+        {
+            self.quick_clip.icon_texture = Some((target_px, load_keycap_texture(ctx, target_px)));
         }
 
         let mut close = false;
@@ -235,7 +306,7 @@ impl EditorApp {
                     Stroke::new(1.0, theme::BORDER_STRONG),
                     egui::StrokeKind::Inside,
                 );
-                if let Some(Some(tex)) = &self.quick_clip.icon_texture {
+                if let Some((_, Some(tex))) = &self.quick_clip.icon_texture {
                     ui.painter().image(
                         tex.id(),
                         key_rect.shrink(2.0),
@@ -287,52 +358,43 @@ impl EditorApp {
 
             // Section 1: Capture Folder
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("CAPTURE FOLDER")
-                        .size(11.0)
-                        .color(theme::MUTED),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let is_custom = self.quick_clip.custom_folder.is_some();
-                    let (badge_text, badge_fg, badge_bg, badge_border) = if is_custom {
-                        (
-                            "Custom folder",
-                            theme::ACCENT_SOFT,
-                            theme::SELECTED,
-                            theme::ACCENT.gamma_multiply(0.45),
-                        )
-                    } else if self.quick_clip.detected_folder.is_some() {
-                        (
-                            "Auto-detected",
-                            theme::SUCCESS,
-                            theme::SUCCESS_SURFACE,
-                            theme::SUCCESS.gamma_multiply(0.35),
-                        )
-                    } else {
-                        (
-                            "Auto-detect",
-                            theme::SECONDARY,
-                            theme::SURFACE_SUBTLE,
-                            theme::BORDER,
-                        )
-                    };
-                    egui::Frame::new()
-                        .fill(badge_bg)
-                        .stroke(Stroke::new(1.0, badge_border))
-                        .corner_radius(egui::CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(8, 2))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                let (dot, _) =
-                                    ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
-                                ui.painter().circle_filled(dot.center(), 2.8, badge_fg);
-                                ui.label(egui::RichText::new(badge_text).size(11.0).color(badge_fg));
-                            });
-                        });
-                });
-            });
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 22.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        egui::RichText::new("CAPTURE FOLDER")
+                            .size(11.0)
+                            .color(theme::MUTED),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let is_custom = self.quick_clip.custom_folder.is_some();
+                        let (badge_text, badge_fg, badge_bg, badge_border) = if is_custom {
+                            (
+                                "Custom folder",
+                                theme::ACCENT_SOFT,
+                                theme::SELECTED,
+                                theme::ACCENT.gamma_multiply(0.45),
+                            )
+                        } else if self.quick_clip.detected_folder.is_some() {
+                            (
+                                "Auto-detected",
+                                theme::SUCCESS,
+                                theme::SUCCESS_SURFACE,
+                                theme::SUCCESS.gamma_multiply(0.35),
+                            )
+                        } else {
+                            (
+                                "Auto-detect",
+                                theme::SECONDARY,
+                                theme::SURFACE_SUBTLE,
+                                theme::BORDER,
+                            )
+                        };
+                        status_badge(ui, badge_text, badge_fg, badge_bg, badge_border);
+                    });
+                },
+            );
 
             let folder_display = match (
                 &self.quick_clip.custom_folder,
@@ -342,70 +404,101 @@ impl EditorApp {
                 (None, Some(detected)) => detected.display().to_string(),
                 (None, None) => "Windows Videos / Shadowplay folder".into(),
             };
-            egui::Frame::new()
-                .fill(theme::RAIL)
-                .stroke(Stroke::new(1.0, theme::BORDER))
-                .corner_radius(egui::CornerRadius::same(9))
-                .inner_margin(egui::Margin::symmetric(10, 7))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (ico_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        icons::paint(
-                            ui.painter(),
-                            ico_r.center(),
-                            14.0,
-                            icons::Icon::Folder,
-                            theme::ACCENT_SOFT,
-                        );
-                        let reserve = if self.quick_clip.custom_folder.is_some() {
-                            164.0
-                        } else {
-                            86.0
-                        };
-                        ui.add_sized(
-                            Vec2::new((ui.available_width() - reserve).max(80.0), 22.0),
-                            egui::Label::new(
-                                egui::RichText::new(&folder_display)
-                                    .monospace()
-                                    .size(12.2)
-                                    .color(theme::TEXT),
-                            )
-                            .truncate(),
+            let bar_w = ui.available_width();
+            let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 40.0), Sense::hover());
+            ui.painter().rect(
+                bar_rect,
+                9.0,
+                theme::RAIL,
+                Stroke::new(1.0, theme::BORDER),
+                egui::StrokeKind::Inside,
+            );
+            let icon_center = Pos2::new(bar_rect.left() + 20.0, bar_rect.center().y);
+            icons::paint(
+                ui.painter(),
+                icon_center,
+                14.5,
+                icons::Icon::Folder,
+                theme::ACCENT_SOFT,
+            );
+            let has_custom = self.quick_clip.custom_folder.is_some();
+            let buttons_reserve = if has_custom { 142.0 } else { 88.0 };
+            let text_left = bar_rect.left() + 36.0;
+            let text_right = (bar_rect.right() - buttons_reserve).max(text_left + 40.0);
+            let text_rect = Rect::from_min_max(
+                Pos2::new(text_left, bar_rect.top()),
+                Pos2::new(text_right, bar_rect.bottom()),
+            );
+            let path_font = FontId::monospace(12.2);
+            let path_cap = theme::cap_center_y(ui, path_font.clone());
+            let path_galley = ui.fonts_mut(|f| {
+                let mut job = egui::text::LayoutJob::single_section(
+                    folder_display.clone(),
+                    egui::TextFormat::simple(path_font, theme::TEXT),
+                );
+                job.wrap = egui::text::TextWrapping {
+                    max_width: text_rect.width(),
+                    max_rows: 1,
+                    break_anywhere: true,
+                    overflow_character: Some('…'),
+                };
+                f.layout_job(job)
+            });
+            let ppp = ui.pixels_per_point();
+            let path_pos = Pos2::new(
+                (text_left * ppp).round() / ppp,
+                ((bar_rect.center().y - path_cap) * ppp).round() / ppp,
+            );
+            ui.painter()
+                .with_clip_rect(text_rect)
+                .galley(path_pos, path_galley, theme::TEXT);
+            ui.interact(
+                text_rect,
+                ui.make_persistent_id("quick-clip-folder-path"),
+                Sense::hover(),
+            )
+            .on_hover_text(&folder_display);
+            let btn_area = Rect::from_min_max(
+                Pos2::new(text_right, bar_rect.top()),
+                Pos2::new(bar_rect.right() - 8.0, bar_rect.bottom()),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(btn_area)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if theme::studio_button(
+                        ui,
+                        theme::ButtonTone::Soft,
+                        None,
+                        None,
+                        "Choose…",
+                        Vec2::new(72.0, 26.0),
+                        26.0,
+                    )
+                    .clicked()
+                    {
+                        pick_folder = true;
+                    }
+                    if has_custom
+                        && theme::studio_button(
+                            ui,
+                            theme::ButtonTone::Ghost,
+                            None,
+                            None,
+                            "Auto",
+                            Vec2::new(48.0, 26.0),
+                            26.0,
                         )
-                        .on_hover_text(&folder_display);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::studio_button(
-                                ui,
-                                theme::ButtonTone::Soft,
-                                None,
-                                None,
-                                "Choose…",
-                                Vec2::new(72.0, 24.0),
-                                24.0,
-                            )
-                            .clicked()
-                            {
-                                pick_folder = true;
-                            }
-                            if self.quick_clip.custom_folder.is_some()
-                                && theme::studio_button(
-                                    ui,
-                                    theme::ButtonTone::Ghost,
-                                    None,
-                                    None,
-                                    "Auto",
-                                    Vec2::new(48.0, 24.0),
-                                    24.0,
-                                )
-                                .on_hover_text("Switch back to automatic Shadowplay folder detection")
-                                .clicked()
-                            {
-                                self.quick_clip.custom_folder = None;
-                                self.quick_clip.status = None;
-                            }
-                        });
-                    });
-                });
+                        .on_hover_text("Switch back to automatic Shadowplay folder detection")
+                        .clicked()
+                    {
+                        self.quick_clip.custom_folder = None;
+                        self.quick_clip.status = None;
+                    }
+                },
+            );
 
             // Section 2: Behavior Mode Cards
             ui.add_space(2.0);
@@ -422,7 +515,7 @@ impl EditorApp {
                     !self.quick_clip.auto_apply,
                     true,
                     "Stage for review",
-                    "Parks the preview at the highlight start. Press Space to watch, tweak handles, or click Accept.",
+                    "Parks the preview at the highlight start. Press Space to watch, tweak handles, or Accept.",
                     card_w,
                 )
                 .clicked()

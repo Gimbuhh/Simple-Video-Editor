@@ -332,6 +332,8 @@ impl EditorApp {
                                                 source_id: source.id,
                                                 clip_in: clip.source_in,
                                                 clip_out: clip.source_out,
+                                                orig_start: start,
+                                                orig_end: end,
                                                 start,
                                                 end,
                                                 drag: None,

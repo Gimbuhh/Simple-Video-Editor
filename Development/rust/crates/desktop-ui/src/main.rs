@@ -101,6 +101,15 @@ fn main() -> eframe::Result {
         descriptor
     });
     graphics.instance_descriptor.backends = wgpu::Backends::DX12;
+    // Present via DirectComposition (IDXGIFactory2::CreateSwapChainForComposition)
+    // like Chromium, Electron, and WinUI apps instead of a classic HWND game
+    // swapchain so hardware-accelerated UI on the discrete GPU does not trigger
+    // NVIDIA Shadowplay / Overlay or game-HUD hooks.
+    graphics
+        .instance_descriptor
+        .backend_options
+        .dx12
+        .presentation_system = wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {

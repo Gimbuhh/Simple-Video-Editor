@@ -14,6 +14,8 @@ pub(super) struct ActiveHighlight {
     pub source_id: SourceId,
     pub clip_in: f64,
     pub clip_out: f64,
+    pub orig_start: f64,
+    pub orig_end: f64,
     pub start: f64,
     pub end: f64,
     pub drag: Option<u8>, // 1 = start boundary, 2 = end boundary
@@ -182,6 +184,8 @@ impl EditorApp {
                         source_id,
                         clip_in,
                         clip_out,
+                        orig_start: start,
+                        orig_end: end,
                         start,
                         end,
                         drag: None,
@@ -429,7 +433,7 @@ impl EditorApp {
             let cp = painter.with_clip_rect(linked.intersect(visible));
             cp.rect_stroke(
                 linked,
-                6.0,
+                7.0,
                 Stroke::new(1.5, theme::SUGGEST.gamma_multiply(0.55)),
                 egui::StrokeKind::Inside,
             );
@@ -464,44 +468,136 @@ impl EditorApp {
             .clamp(video.left(), video.right());
         let prop_right = (video.left() + (active.end - clip.source_in) as f32 * zoom)
             .clamp(prop_left + 2.0, video.right());
+        let orig_left = (video.left() + (active.orig_start - clip.source_in) as f32 * zoom)
+            .clamp(video.left(), video.right());
+        let orig_right = (video.left() + (active.orig_end - clip.source_in) as f32 * zoom)
+            .clamp(orig_left + 2.0, video.right());
+        let start_adjusted = (active.start - active.orig_start).abs() > 1e-3;
+        let end_adjusted = (active.end - active.orig_end).abs() > 1e-3;
+        let any_adjusted = start_adjusted || end_adjusted;
 
+        const CLIP_RADIUS: u8 = 7;
         let cp = painter.with_clip_rect(linked.intersect(visible));
-        // Softly dim excluded head/tail without obscuring thumbnails or waveforms.
+        // Softly dim excluded head/tail with rounded outer corners matching the clip card.
         let excluded_tint = Color32::from_black_alpha((145.0 * reveal_t) as u8);
         if prop_left > linked.left() + 0.5 {
             cp.rect_filled(
                 Rect::from_min_max(linked.min, Pos2::new(prop_left, linked.bottom())),
-                0.0,
+                egui::CornerRadius {
+                    nw: CLIP_RADIUS,
+                    sw: CLIP_RADIUS,
+                    ne: 0,
+                    se: 0,
+                },
                 excluded_tint,
             );
         }
         if prop_right < linked.right() - 0.5 {
             cp.rect_filled(
                 Rect::from_min_max(Pos2::new(prop_right, linked.top()), linked.max),
-                0.0,
+                egui::CornerRadius {
+                    nw: 0,
+                    sw: 0,
+                    ne: CLIP_RADIUS,
+                    se: CLIP_RADIUS,
+                },
                 excluded_tint,
             );
         }
 
-        // Signature warm amber highlight bracket [   ] around the proposed range.
+        // Paint the kept selection:
+        // - The original suggested core stays warm amber so it's always clear
+        //   which portion was auto-suggested.
+        // - Any manually extended portion outside [orig_start, orig_end] is
+        //   tinted cobalt blue with subtle amber dashed ticks separating the
+        //   suggestion from your manual adjustment.
         let kept = Rect::from_min_max(
             Pos2::new(prop_left, linked.top()),
             Pos2::new(prop_right, linked.bottom()),
         );
-        cp.rect_filled(kept, 0.0, theme::SUGGEST.gamma_multiply(0.09 * reveal_t));
-        cp.line_segment(
-            [
-                Pos2::new(prop_left, linked.top() + 1.25),
-                Pos2::new(prop_right, linked.top() + 1.25),
-            ],
-            Stroke::new(2.5, theme::SUGGEST.gamma_multiply(reveal_t)),
-        );
-        cp.line_segment(
-            [
-                Pos2::new(prop_left, linked.bottom() - 1.25),
-                Pos2::new(prop_right, linked.bottom() - 1.25),
-            ],
-            Stroke::new(2.5, theme::SUGGEST.gamma_multiply(reveal_t)),
+        let core_left = prop_left.max(orig_left);
+        let core_right = prop_right.min(orig_right);
+        if any_adjusted {
+            if prop_left < orig_left - 0.5 {
+                cp.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(prop_left, linked.top()),
+                        Pos2::new(orig_left.min(prop_right), linked.bottom()),
+                    ),
+                    egui::CornerRadius {
+                        nw: CLIP_RADIUS,
+                        sw: CLIP_RADIUS,
+                        ne: 0,
+                        se: 0,
+                    },
+                    theme::ACCENT.gamma_multiply(0.14 * reveal_t),
+                );
+            }
+            if prop_right > orig_right + 0.5 {
+                cp.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(orig_right.max(prop_left), linked.top()),
+                        Pos2::new(prop_right, linked.bottom()),
+                    ),
+                    egui::CornerRadius {
+                        nw: 0,
+                        sw: 0,
+                        ne: CLIP_RADIUS,
+                        se: CLIP_RADIUS,
+                    },
+                    theme::ACCENT.gamma_multiply(0.14 * reveal_t),
+                );
+            }
+            if core_right > core_left + 0.5 {
+                let core = Rect::from_min_max(
+                    Pos2::new(core_left, linked.top()),
+                    Pos2::new(core_right, linked.bottom()),
+                );
+                cp.rect_filled(core, 0.0, theme::SUGGEST.gamma_multiply(0.12 * reveal_t));
+                for (bx, show) in [
+                    (
+                        orig_left,
+                        start_adjusted
+                            && orig_left > prop_left + 4.0
+                            && orig_left < prop_right - 4.0,
+                    ),
+                    (
+                        orig_right,
+                        end_adjusted
+                            && orig_right > prop_left + 4.0
+                            && orig_right < prop_right - 4.0,
+                    ),
+                ] {
+                    if show {
+                        let mut y = linked.top() + 4.0;
+                        while y < linked.bottom() - 4.0 {
+                            let y1 = (y + 5.0).min(linked.bottom() - 4.0);
+                            cp.line_segment(
+                                [Pos2::new(bx, y), Pos2::new(bx, y1)],
+                                Stroke::new(1.5, theme::SUGGEST.gamma_multiply(0.8 * reveal_t)),
+                            );
+                            y += 9.0;
+                        }
+                    }
+                }
+            }
+        } else {
+            cp.rect_filled(
+                kept,
+                egui::CornerRadius::same(CLIP_RADIUS),
+                theme::SUGGEST.gamma_multiply(0.09 * reveal_t),
+            );
+        }
+        let frame_color = if any_adjusted {
+            theme::ACCENT
+        } else {
+            theme::SUGGEST
+        };
+        cp.rect_stroke(
+            kept,
+            egui::CornerRadius::same(CLIP_RADIUS),
+            Stroke::new(2.5, frame_color.gamma_multiply(reveal_t)),
+            egui::StrokeKind::Inside,
         );
 
         let mut handled_pointer = false;
@@ -510,13 +606,24 @@ impl EditorApp {
             .unwrap_or(1.0 / 30.0)
             .max(1.0 / 240.0);
 
-        for (edge, x, key) in [
-            (1_u8, prop_left, "highlight-handle-start"),
-            (2_u8, prop_right, "highlight-handle-end"),
+        for (edge, x, key, edge_adjusted) in [
+            (1_u8, prop_left, "highlight-handle-start", start_adjusted),
+            (2_u8, prop_right, "highlight-handle-end", end_adjusted),
         ] {
+            let drag_active = self
+                .highlight
+                .active
+                .as_ref()
+                .is_some_and(|a| a.drag == Some(edge));
+            let base_w = 9.0_f32;
+            let hit_center_x = if edge == 1 {
+                x + base_w * 0.5
+            } else {
+                x - base_w * 0.5
+            };
             let hit = Rect::from_center_size(
-                Pos2::new(x, linked.center().y),
-                Vec2::new(14.0, linked.height()),
+                Pos2::new(hit_center_x, linked.center().y),
+                Vec2::new(18.0, linked.height()),
             );
             let resp = ui.interact(
                 hit,
@@ -524,13 +631,7 @@ impl EditorApp {
                 Sense::click_and_drag(),
             );
             self.controls.insert(key, hit);
-            let active_edge = resp.hovered()
-                || resp.dragged()
-                || self
-                    .highlight
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.drag == Some(edge));
+            let active_edge = resp.hovered() || resp.dragged() || drag_active;
             let edge_t = ui.ctx().animate_bool_with_time(
                 ui.id().with(("hl-edge-h", clip.id.0, edge)),
                 active_edge,
@@ -550,12 +651,7 @@ impl EditorApp {
                 self.selected_audio = None;
                 self.selected = Some(clip.id);
             }
-            if (resp.dragged()
-                || self
-                    .highlight
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.drag == Some(edge)))
+            if (resp.dragged() || drag_active)
                 && ui.input(|i| i.pointer.primary_down())
                 && let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
                 && let Some(state) = &mut self.highlight.active
@@ -584,8 +680,9 @@ impl EditorApp {
                 state.drag = None;
             }
 
-            // Bold amber end-cap bracket handle [ / ] with inner dark grip bar.
-            let handle_w = 8.0 + 2.0 * edge_t;
+            // Rounded end-cap handle: amber when matching the original suggestion,
+            // cobalt blue once manually dragged so manual boundaries stand out.
+            let handle_w = (8.5 + 2.0 * edge_t).min(kept.width() * 0.45).max(4.0);
             let handle_x = if edge == 1 { x } else { x - handle_w };
             let handle_rect = Rect::from_min_size(
                 Pos2::new(handle_x, linked.top()),
@@ -593,8 +690,8 @@ impl EditorApp {
             );
             let corner = if edge == 1 {
                 egui::CornerRadius {
-                    nw: 5,
-                    sw: 5,
+                    nw: CLIP_RADIUS,
+                    sw: CLIP_RADIUS,
                     ne: 0,
                     se: 0,
                 }
@@ -602,32 +699,74 @@ impl EditorApp {
                 egui::CornerRadius {
                     nw: 0,
                     sw: 0,
-                    ne: 5,
-                    se: 5,
+                    ne: CLIP_RADIUS,
+                    se: CLIP_RADIUS,
                 }
             };
-            let amber = theme::lerp_color(theme::SUGGEST, Color32::from_rgb(255, 192, 72), edge_t);
-            cp.rect_filled(handle_rect, corner, amber.gamma_multiply(reveal_t));
+            let (handle_fill, grip_color) = if edge_adjusted {
+                (
+                    theme::lerp_color(theme::ACCENT, theme::ACCENT_SOFT, edge_t),
+                    Color32::WHITE.gamma_multiply(0.92),
+                )
+            } else {
+                (
+                    theme::lerp_color(theme::SUGGEST, Color32::from_rgb(255, 196, 82), edge_t),
+                    Color32::from_rgb(26, 18, 4),
+                )
+            };
+            cp.rect_filled(handle_rect, corner, handle_fill.gamma_multiply(reveal_t));
             cp.line_segment(
                 [
                     Pos2::new(handle_rect.center().x, handle_rect.center().y - 10.0),
                     Pos2::new(handle_rect.center().x, handle_rect.center().y + 10.0),
                 ],
-                Stroke::new(2.0, Color32::from_rgb(26, 18, 4)),
+                Stroke::new(2.0, grip_color),
             );
         }
 
+        // Re-read current active bounds so the pill readout updates live mid-drag.
+        let (live_start, live_end) = self
+            .highlight
+            .active
+            .as_ref()
+            .map_or((active.start, active.end), |a| (a.start, a.end));
+        let live_adjusted = (live_start - active.orig_start).abs() > 1e-3
+            || (live_end - active.orig_end).abs() > 1e-3;
+        let dur = (live_end - live_start).max(0.0);
+        let dur_text = if live_adjusted {
+            format!("{dur:.1}s · Adjusted")
+        } else {
+            format!("{dur:.1}s")
+        };
+        let range_text = format!("{} – {}", time(live_start), time(live_end));
+        let orig_range_text = format!("{} – {}", time(active.orig_start), time(active.orig_end));
+
         // Floating pill toolbar anchored directly above the highlighted bracket:
-        // [ ✦ 46.8s  Preview  Accept  × ]
-        let dur = (active.end - active.start).max(0.0);
-        let range_text = format!("{} – {}", time(active.start), time(active.end));
-        let bar_w = 242.0_f32;
+        // [ ✦ 46.8s  Preview  Accept  × ]  (or cobalt [ ✦ 52.1s · Adjusted  Preview  Apply  × ])
+        let dur_font = FontId::monospace(11.5);
+        let dur_color = if live_adjusted {
+            theme::ACCENT_SOFT
+        } else {
+            theme::SUGGEST_TEXT
+        };
+        let dur_galley = ui
+            .painter()
+            .layout_no_wrap(dur_text, dur_font.clone(), dur_color);
+        let dur_cap_y = theme::cap_center_y(ui, dur_font);
+        let dur_w = dur_galley.size().x.ceil();
+        let pad_x = 9.0_f32;
+        let gap = 6.0_f32;
+        let preview_w = 58.0_f32;
+        let accept_w = 56.0_f32;
+        let close_w = 20.0_f32;
+        let bar_w =
+            pad_x + 12.0 + 5.0 + dur_w + gap + preview_w + 5.0 + accept_w + 4.0 + close_w + 6.0;
         let bar_h = 26.0_f32;
         let ideal_x = ((prop_left + prop_right) * 0.5 - bar_w * 0.5).clamp(
             visible.left() + 68.0,
             (visible.right() - bar_w - 8.0).max(visible.left() + 68.0),
         );
-        let bar_y = (video.top() - bar_h - 3.0).max(visible.top() + 1.0);
+        let bar_y = (video.top() - bar_h - 4.0).max(visible.top() + 1.0);
         let bar_rect = Rect::from_min_size(Pos2::new(ideal_x, bar_y), Vec2::new(bar_w, bar_h));
 
         let mut do_preview = false;
@@ -635,60 +774,90 @@ impl EditorApp {
         let mut do_dismiss = false;
 
         let bar_painter = ui.painter();
+        let pill_border = if live_adjusted {
+            theme::ACCENT.gamma_multiply(0.68)
+        } else {
+            theme::SUGGEST.gamma_multiply(0.62)
+        };
         bar_painter.rect(
             bar_rect,
             13.0,
             Color32::from_rgba_unmultiplied(17, 19, 25, 245),
-            Stroke::new(1.0, theme::SUGGEST.gamma_multiply(0.62)),
+            Stroke::new(1.0, pill_border),
             egui::StrokeKind::Inside,
+        );
+        let sparkle_center = Pos2::new(bar_rect.left() + pad_x + 6.0, bar_rect.center().y);
+        icons::paint(
+            bar_painter,
+            sparkle_center,
+            11.0,
+            icons::Icon::Sparkle,
+            theme::SUGGEST,
+        );
+        let dur_left = bar_rect.left() + pad_x + 12.0 + 5.0;
+        let ppp = ui.pixels_per_point();
+        let dur_pos = Pos2::new(
+            (dur_left * ppp).round() / ppp,
+            ((bar_rect.center().y - dur_cap_y) * ppp).round() / ppp,
+        );
+        bar_painter.galley(dur_pos, dur_galley, dur_color);
+        let dur_hit = Rect::from_min_max(
+            Pos2::new(bar_rect.left() + pad_x, bar_rect.top()),
+            Pos2::new(dur_left + dur_w, bar_rect.bottom()),
+        );
+        let dur_tip = if live_adjusted {
+            format!("Adjusted: {range_text} (suggested: {orig_range_text})")
+        } else {
+            format!("{range_text} — drag the gold handles to adjust")
+        };
+        ui.interact(
+            dur_hit,
+            ui.id().with(("hl-dur-tip", clip.id.0)),
+            Sense::hover(),
+        )
+        .on_hover_text(dur_tip);
+
+        let controls_left = dur_left + dur_w + gap;
+        let controls_rect = Rect::from_min_max(
+            Pos2::new(controls_left, bar_rect.top() + 3.0),
+            Pos2::new(bar_rect.right() - 4.0, bar_rect.bottom() - 3.0),
         );
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(bar_rect.shrink2(Vec2::new(6.0, 2.0)))
+                .max_rect(controls_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                let (ico_r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                icons::paint(
-                    ui.painter(),
-                    ico_r.center(),
-                    11.0,
-                    icons::Icon::Sparkle,
-                    theme::SUGGEST,
-                );
-                ui.label(
-                    egui::RichText::new(format!("{dur:.1}s"))
-                        .monospace()
-                        .size(11.5)
-                        .color(theme::SUGGEST_TEXT),
-                )
-                .on_hover_text(&range_text);
-
                 let preview = theme::studio_button(
                     ui,
                     theme::ButtonTone::Soft,
                     None,
                     None,
                     "Preview",
-                    Vec2::new(56.0, 20.0),
+                    Vec2::new(preview_w, 20.0),
                     20.0,
                 )
-                .on_hover_text(format!("Play suggested highlight ({range_text})"));
+                .on_hover_text(format!("Play selected range ({range_text})"));
                 self.controls.insert("highlight-preview", preview.rect);
                 if preview.clicked() {
                     do_preview = true;
                 }
 
+                let (accept_tone, accept_label) = if live_adjusted {
+                    (theme::ButtonTone::Primary, "Apply")
+                } else {
+                    (theme::ButtonTone::AmberSolid, "Accept")
+                };
                 let accept = theme::studio_button(
                     ui,
-                    theme::ButtonTone::AmberSolid,
+                    accept_tone,
                     None,
                     None,
-                    "Accept",
-                    Vec2::new(54.0, 20.0),
+                    accept_label,
+                    Vec2::new(accept_w, 20.0),
                     20.0,
                 )
-                .on_hover_text("Apply the suggested trim (undoable with Ctrl+Z)");
+                .on_hover_text("Apply this trim (undoable with Ctrl+Z)");
                 self.controls.insert("highlight-accept", accept.rect);
                 if accept.clicked() {
                     do_accept = true;
@@ -699,7 +868,7 @@ impl EditorApp {
                     icons::Icon::Close,
                     "Dismiss suggestion (Esc)",
                     theme::ButtonTone::Ghost,
-                    20.0,
+                    close_w,
                 );
                 self.controls.insert("highlight-dismiss", dismiss.rect);
                 if dismiss.clicked() {

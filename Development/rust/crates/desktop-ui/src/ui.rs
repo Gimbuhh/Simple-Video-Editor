@@ -1687,7 +1687,7 @@ impl EditorApp {
                         let title_font =
                             FontId::new(13.5, egui::FontFamily::Name("ui-semibold".into()));
                         let title_cap_cy = theme::cap_center_y(ui, title_font.clone());
-                        let title_galley = ui.fonts(|f| {
+                        let title_galley = ui.fonts_mut(|f| {
                             f.layout_no_wrap(
                                 project_name.clone(),
                                 title_font,
@@ -1697,7 +1697,9 @@ impl EditorApp {
                         let badge_font = FontId::proportional(11.0);
                         let badge_cap_cy = theme::cap_center_y(ui, badge_font.clone());
                         let badge_galley = badge.as_ref().map(|b| {
-                            ui.fonts(|f| f.layout_no_wrap(b.clone(), badge_font, theme::SECONDARY))
+                            ui.fonts_mut(|f| {
+                                f.layout_no_wrap(b.clone(), badge_font, theme::SECONDARY)
+                            })
                         });
                         let dot_w = if dirty { 12.0 } else { 0.0 };
                         let badge_w = badge_galley
@@ -2319,7 +2321,7 @@ impl EditorApp {
                                     egui::StrokeKind::Inside,
                                 );
                                 // Bottom-right dark duration badge overlaid on thumbnail.
-                                let dur_galley = ui.fonts(|f| {
+                                let dur_galley = ui.fonts_mut(|f| {
                                     f.layout_no_wrap(
                                         dur_str,
                                         FontId::monospace(10.5),
@@ -2352,7 +2354,7 @@ impl EditorApp {
                                     Pos2::new(rect.right() - 8.0, rect.bottom() - 5.0),
                                 );
                                 let tp = painter.with_clip_rect(text_rect);
-                                let title_galley = ui.fonts(|f| {
+                                let title_galley = ui.fonts_mut(|f| {
                                     f.layout_no_wrap(
                                         name,
                                         FontId::new(
@@ -2913,7 +2915,7 @@ impl EditorApp {
                                     let clip_title =
                                         source.as_ref().map(|s| s.name()).unwrap_or_default();
                                     if !clip_title.is_empty() && video.width() > 36.0 {
-                                        let title_galley = ui.fonts(|f| {
+                                        let title_galley = ui.fonts_mut(|f| {
                                             f.layout_no_wrap(
                                                 clip_title,
                                                 FontId::new(
@@ -2971,18 +2973,6 @@ impl EditorApp {
                                             adjustment.muted,
                                         );
                                     }
-                                    let highlight_handled = self.paint_highlight_overlay(
-                                        ui,
-                                        &painter,
-                                        &clip,
-                                        source.as_ref(),
-                                        video,
-                                        audio,
-                                        separated,
-                                        visible,
-                                        zoom,
-                                    );
-                                    over_clip |= highlight_handled;
                                     let interaction = ui.interact(
                                         linked,
                                         ui.id().with(("clip", clip.id.0)),
@@ -3287,6 +3277,21 @@ impl EditorApp {
                                     {
                                         self.keyboard_menu = None;
                                     }
+                                    // Paint and interact with the suggested highlight overlay
+                                    // AFTER the clip body so its draggable start/end handles and
+                                    // floating action pill sit above the clip in egui hit-testing.
+                                    let highlight_handled = self.paint_highlight_overlay(
+                                        ui,
+                                        &painter,
+                                        &clip,
+                                        source.as_ref(),
+                                        video,
+                                        audio,
+                                        separated,
+                                        visible,
+                                        zoom,
+                                    );
+                                    over_clip |= highlight_handled;
                                     if self.drag.is_none() && !highlight_handled {
                                         clip_hover_cursor(ui, &interaction);
                                     }
@@ -3336,7 +3341,7 @@ impl EditorApp {
                                     let mins = (self.playhead / 60.0).floor() as u64;
                                     let secs = self.playhead % 60.0;
                                     let badge_text = format!("{mins:02}:{secs:04.1}");
-                                    let badge_galley = ui.fonts(|f| {
+                                    let badge_galley = ui.fonts_mut(|f| {
                                         f.layout_no_wrap(
                                             badge_text,
                                             FontId::monospace(10.5),
@@ -3664,7 +3669,7 @@ impl EditorApp {
                                         let cy = len_rect.center().y;
                                         let lbl_font = FontId::proportional(10.5);
                                         let lbl_cap = theme::cap_center_y(ui, lbl_font.clone());
-                                        let lbl_g = ui.fonts(|f| {
+                                        let lbl_g = ui.fonts_mut(|f| {
                                             f.layout_no_wrap(
                                                 "CLIP LENGTH".into(),
                                                 lbl_font,
@@ -3681,7 +3686,7 @@ impl EditorApp {
                                         );
                                         let val_font = FontId::monospace(12.2);
                                         let val_cap = theme::cap_center_y(ui, val_font.clone());
-                                        let val_g = ui.fonts(|f| {
+                                        let val_g = ui.fonts_mut(|f| {
                                             f.layout_no_wrap(
                                                 time(clip.duration()),
                                                 val_font,
@@ -3736,31 +3741,6 @@ impl EditorApp {
                                         };
                                         if self.link_audio_button(ui, video, false) {
                                             return;
-                                        }
-                                    }
-
-                                    if !independent_audio {
-                                        let can_hl = self.can_suggest_highlight();
-                                        let hl_btn = ui
-                                            .add_enabled_ui(can_hl, |ui| {
-                                                theme::studio_button(
-                                                    ui,
-                                                    theme::ButtonTone::Amber,
-                                                    Some(icons::Icon::Sparkle),
-                                                    None,
-                                                    "Suggest highlight",
-                                                    Vec2::new(full_w, 29.0),
-                                                    29.0,
-                                                )
-                                            })
-                                            .inner
-                                            .on_hover_text(
-                                                "Analyze audio & video to propose the best highlight",
-                                            );
-                                        if hl_btn.clicked()
-                                            && let Some(target) = self.highlight_target_clip()
-                                        {
-                                            self.request_highlight(target.id, false, false);
                                         }
                                     }
                                 } else {
