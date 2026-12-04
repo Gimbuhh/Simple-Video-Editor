@@ -21,6 +21,60 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    let verify_desktop = std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--verify-desktop");
+    let launch_verify = std::env::var_os("SVE_VERIFY_LAUNCH_DIRECTORY").is_some();
+    let custom_inbox = std::env::var_os("SVE_QUICK_CLIP_INBOX_DIR").is_some();
+    let mut launch = startup::parse_options(std::env::args_os().skip(1));
+    let quick_clip_launch = launch.background || launch.watch_new_clip.is_some();
+    if let Some(target) = launch.watch_new_clip.clone() {
+        let dir = match target {
+            startup::WatchTarget::Auto => platform_windows::default_capture_directory(),
+            startup::WatchTarget::Directory(path) => Some(path),
+        };
+        let found = dir.and_then(|folder| {
+            startup::wait_for_new_clip(
+                &folder,
+                std::time::Duration::from_secs(launch.watch_timeout_secs),
+            )
+        });
+        if let Some(clip) = found {
+            launch.paths.push(clip);
+        } else if launch.paths.is_empty() {
+            return Ok(());
+        }
+    }
+    let inbox_enabled = !verify_desktop && (!launch_verify || custom_inbox);
+    if inbox_enabled
+        && quick_clip_launch
+        && !launch.paths.is_empty()
+        && let Some(root) = startup::quick_clip_inbox_root()
+    {
+        let mut all_handed_off = true;
+        for path in &launch.paths {
+            if !startup::try_handoff(
+                &root,
+                &startup::IncomingClipRequest {
+                    path: path.clone(),
+                    add_to_timeline: launch.add_to_timeline,
+                    suggest_highlight: launch.suggest_highlight,
+                    apply_suggestion: launch.apply_suggestion,
+                },
+            ) {
+                all_handed_off = false;
+                break;
+            }
+        }
+        if all_handed_off {
+            return Ok(());
+        }
+    }
+    let quick_clip_host = if inbox_enabled {
+        startup::quick_clip_inbox_root().and_then(|root| startup::QuickClipHost::try_claim(&root))
+    } else {
+        None
+    };
     let icon = image::load_from_memory_with_format(
         include_bytes!("../../../../assets/app-icon.png"),
         image::ImageFormat::Png,
@@ -36,7 +90,7 @@ fn main() -> eframe::Result {
         })
         .with_inner_size([1360.0, 900.0])
         .with_min_inner_size([1000.0, 740.0]);
-    if capture_hold {
+    if capture_hold || launch.background {
         viewport = viewport.with_active(false);
     }
     let mut graphics = eframe::egui_wgpu::WgpuSetupCreateNew::default();
@@ -47,6 +101,15 @@ fn main() -> eframe::Result {
         descriptor
     });
     graphics.instance_descriptor.backends = wgpu::Backends::DX12;
+    // Present via DirectComposition (IDXGIFactory2::CreateSwapChainForComposition)
+    // like Chromium, Electron, and WinUI apps instead of a classic HWND game
+    // swapchain so hardware-accelerated UI on the discrete GPU does not trigger
+    // NVIDIA Shadowplay / Overlay or game-HUD hooks.
+    graphics
+        .instance_descriptor
+        .backend_options
+        .dx12
+        .presentation_system = wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
@@ -59,9 +122,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Simple Video Editor",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             verification::record_desktop_renderer(cc)?;
-            Ok(Box::new(ui::EditorApp::new(cc)?))
+            Ok(Box::new(ui::EditorApp::new(cc, launch, quick_clip_host)?))
         }),
     )
 }

@@ -160,6 +160,8 @@ impl Default for ClipSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ProjectMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub audio_items: Vec<AudioItem>,
     pub sources: Vec<MediaSource>,
     pub output: OutputSettings,

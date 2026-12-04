@@ -1,8 +1,10 @@
 //! Windows UI/file-system boundary. Editor rules remain outside this crate.
 mod diagnostics;
 mod display;
+mod shell_com;
 pub use diagnostics::trace_verification_crashes;
 pub use display::{DisplayColor, display_color};
+pub use shell_com::{choose_folder, create_shortcut};
 use std::{
     io,
     os::windows::ffi::OsStrExt,
@@ -237,6 +239,45 @@ pub fn cursor_position(owner: isize) -> io::Result<(i32, i32)> {
     }
     Ok((point.x, point.y))
 }
+/// Place a hidden top-level window at the bottom of the Z-order without
+/// activating it, so an initial non-activating show stays behind active apps.
+pub fn send_to_bottom_inactive(owner: isize) {
+    // SAFETY: `owner` is the live top-level HWND created by the UI host.
+    unsafe {
+        SetWindowPos(
+            owner,
+            HWND_BOTTOM,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+/// Show a top-level window minimized on the taskbar without activating it or
+/// stealing focus from fullscreen or borderless applications.
+pub fn show_minimized_inactive(owner: isize) {
+    // SAFETY: `owner` is the live top-level HWND created by the UI host.
+    unsafe {
+        ShowWindow(owner, SW_SHOWMINNOACTIVE);
+    }
+}
+/// Return whether the top-level window is currently visible and restored (not minimized).
+pub fn is_restored_visible(owner: isize) -> bool {
+    // SAFETY: `owner` is the live top-level HWND created by the UI host.
+    unsafe { IsWindowVisible(owner) != 0 && IsIconic(owner) == 0 }
+}
+/// Return whether the top-level window is currently minimized on the taskbar.
+pub fn is_minimized(owner: isize) -> bool {
+    // SAFETY: `owner` is the live top-level HWND created by the UI host.
+    unsafe { IsIconic(owner) != 0 }
+}
+/// Return whether the top-level window currently holds OS foreground focus.
+pub fn is_foreground(owner: isize) -> bool {
+    // SAFETY: `GetForegroundWindow` reads the active desktop HWND safely.
+    unsafe { GetForegroundWindow() == owner }
+}
 impl Drop for VideoWindow {
     fn drop(&mut self) {
         unsafe {
@@ -304,6 +345,74 @@ pub fn choose_files(owner: isize, save: bool, projects: bool) -> io::Result<Vec<
         .collect())
 }
 
+fn ensure_lnk_extension(path: PathBuf) -> PathBuf {
+    let has_lnk = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+    if has_lnk {
+        return path;
+    }
+    let mut os = path.into_os_string();
+    os.push(".lnk");
+    PathBuf::from(os)
+}
+
+/// Open a native Windows Save As dialog to choose where to save a `.lnk` shortcut.
+pub fn choose_shortcut_save_path(
+    owner: isize,
+    default_dir: Option<&Path>,
+    default_name: &str,
+) -> io::Result<Option<PathBuf>> {
+    let mut buffer = vec![0_u16; 4096];
+    let name_units: Vec<u16> = default_name.encode_utf16().collect();
+    if name_units.len() < buffer.len() {
+        buffer[..name_units.len()].copy_from_slice(&name_units);
+    }
+    let filter: Vec<u16> = "Windows Shortcut (*.lnk)\0*.lnk\0All files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let extension: Vec<u16> = "lnk\0".encode_utf16().collect();
+    let title: Vec<u16> = "Save Stream Deck shortcut\0".encode_utf16().collect();
+    let initial_dir = default_dir
+        .filter(|dir| dir.is_dir())
+        .map(|dir| wide(dir.as_os_str()));
+    // SAFETY: zero initialization and cbSize follow OPENFILENAMEW's ABI. Owned
+    // UTF-16 buffers remain valid throughout the modal native dialog call.
+    unsafe {
+        let mut dialog: OPENFILENAMEW = std::mem::zeroed();
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.hwndOwner = owner;
+        dialog.lpstrFilter = filter.as_ptr();
+        dialog.lpstrFile = buffer.as_mut_ptr();
+        dialog.nMaxFile = buffer.len() as u32;
+        dialog.lpstrDefExt = extension.as_ptr();
+        dialog.lpstrTitle = title.as_ptr();
+        if let Some(dir) = &initial_dir {
+            dialog.lpstrInitialDir = dir.as_ptr();
+        }
+        dialog.Flags = OFN_EXPLORER
+            | OFN_NOCHANGEDIR
+            | OFN_PATHMUSTEXIST
+            | OFN_OVERWRITEPROMPT
+            | OFN_NODEREFERENCELINKS;
+        if GetSaveFileNameW(&mut dialog) == 0 {
+            let code = CommDlgExtendedError();
+            return if code == 0 {
+                Ok(None)
+            } else {
+                Err(io::Error::other(format!("File dialog failed ({code})")))
+            };
+        }
+    }
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    if len == 0 {
+        return Ok(None);
+    }
+    let chosen = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
+    Ok(Some(ensure_lnk_extension(chosen)))
+}
+
 pub fn confirm(owner: isize, message: &str, title: &str) -> bool {
     unsafe {
         MessageBoxW(
@@ -330,6 +439,116 @@ pub fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+fn known_folder(folder_id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::SHGetKnownFolderPath};
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `folder_id` is a valid known-folder GUID and `raw` is freed via
+    // `CoTaskMemFree` when `SHGetKnownFolderPath` succeeds.
+    let hr = unsafe { SHGetKnownFolderPath(folder_id, 0, 0, &mut raw) };
+    if hr != 0 || raw.is_null() {
+        return None;
+    }
+    let path = unsafe {
+        let mut len = 0usize;
+        while *raw.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(raw, len);
+        let os = std::ffi::OsString::from_wide(slice);
+        CoTaskMemFree(raw.cast());
+        PathBuf::from(os)
+    };
+    path.is_dir().then_some(path)
+}
+
+/// Read NVIDIA Shadowplay's configured capture folder from HKCU when present.
+pub fn shadowplay_capture_directory() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::*;
+    let subkey = wide(std::ffi::OsStr::new(
+        r"Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS",
+    ));
+    let value_name = wide(std::ffi::OsStr::new("DefaultPathW"));
+    let mut key: HKEY = 0;
+    // SAFETY: NUL-terminated UTF-16 subkey under HKCU, opened read-only.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+        return None;
+    }
+    let mut kind = 0u32;
+    let mut size = 0u32;
+    let query_result = unsafe {
+        RegQueryValueExW(
+            key,
+            value_name.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if query_result != 0 || size == 0 || size > 65536 {
+        unsafe {
+            RegCloseKey(key);
+        }
+        return None;
+    }
+    let mut bytes = vec![0u8; size as usize];
+    let read_result = unsafe {
+        RegQueryValueExW(
+            key,
+            value_name.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            bytes.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    unsafe {
+        RegCloseKey(key);
+    }
+    if read_result != 0 || !matches!(kind, REG_BINARY | REG_SZ | REG_EXPAND_SZ) {
+        return None;
+    }
+    bytes.truncate(size as usize);
+    let mut units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect();
+    if let Some(nul) = units.iter().position(|&c| c == 0) {
+        units.truncate(nul);
+    }
+    if units.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&units));
+    path.is_dir().then_some(path)
+}
+
+/// Return the current Windows user's Videos folder (respecting moved libraries).
+pub fn known_videos_directory() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Videos).or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .map(|home| PathBuf::from(home).join("Videos"))
+            .filter(|p| p.is_dir())
+    })
+}
+
+/// Auto-detect the best default capture folder for this PC: NVIDIA Shadowplay's
+/// configured recording directory if present, otherwise Windows Videos.
+pub fn default_capture_directory() -> Option<PathBuf> {
+    shadowplay_capture_directory().or_else(known_videos_directory)
+}
+
+/// Return the current Windows user's Desktop folder (including OneDrive Desktop).
+pub fn desktop_directory() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop).or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .map(|home| PathBuf::from(home).join("Desktop"))
+            .filter(|p| p.is_dir())
+    })
 }
 
 #[cfg(test)]
@@ -390,5 +609,51 @@ mod video_region_tests {
         assert!(video.visible_at(130, 100).unwrap());
         video.layout(10, 20, 800, 400, false);
         assert!(!video.visible_at(350, 150).unwrap());
+    }
+
+    #[test]
+    fn known_folders_and_shortcut_creation_work_without_hardcoded_paths() {
+        let videos = known_videos_directory().expect("Windows Videos folder should resolve");
+        assert!(videos.is_dir());
+        let desktop = desktop_directory().expect("Windows Desktop folder should resolve");
+        assert!(desktop.is_dir());
+        let default_capture = default_capture_directory().expect("Default capture folder");
+        assert!(default_capture.is_dir());
+
+        let temp_lnk =
+            std::env::temp_dir().join(format!("sve-shortcut-test-{}.lnk", std::process::id()));
+        let exe = std::env::current_exe().unwrap();
+        let dir = exe.parent().unwrap();
+        create_shortcut(
+            &temp_lnk,
+            &exe,
+            "--background --watch-new-clip --apply-suggestion",
+            dir,
+            "Simple Video Editor shortcut test",
+        )
+        .unwrap();
+        let meta = std::fs::metadata(&temp_lnk).unwrap();
+        assert!(meta.len() > 64);
+        let _ = std::fs::remove_file(&temp_lnk);
+    }
+
+    #[test]
+    fn ensure_lnk_extension_preserves_existing_and_appends_when_missing() {
+        assert_eq!(
+            ensure_lnk_extension(PathBuf::from(r"C:\Shortcuts\Quick Clip.lnk")),
+            PathBuf::from(r"C:\Shortcuts\Quick Clip.lnk")
+        );
+        assert_eq!(
+            ensure_lnk_extension(PathBuf::from(r"C:\Shortcuts\Quick Clip.LNK")),
+            PathBuf::from(r"C:\Shortcuts\Quick Clip.LNK")
+        );
+        assert_eq!(
+            ensure_lnk_extension(PathBuf::from(r"C:\Shortcuts\Quick Clip")),
+            PathBuf::from(r"C:\Shortcuts\Quick Clip.lnk")
+        );
+        assert_eq!(
+            ensure_lnk_extension(PathBuf::from(r"C:\Shortcuts\Quick Clip 1.2")),
+            PathBuf::from(r"C:\Shortcuts\Quick Clip 1.2.lnk")
+        );
     }
 }

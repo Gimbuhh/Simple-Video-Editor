@@ -1,9 +1,11 @@
 //! Native tools, color transforms and export jobs. No UI or C# dependency.
 mod cache;
 mod export;
+mod highlight;
 mod tone_mapping;
 use editor_core::{FrameRate, SourceId};
 pub use export::*;
+pub use highlight::*;
 use project_store::{
     AudioStream, ClipSettings, ColorProfile, Framing, MediaSource, OutputSettings, ProjectMetadata,
     SavedProject,
@@ -392,11 +394,17 @@ impl Tools {
                 "-v",
                 "error",
                 "-nostdin",
+                "-threads",
+                "2",
+                "-filter_threads",
+                "1",
                 "-i",
                 path.as_path().to_str().ok_or("Invalid path")?,
                 "-map",
                 "0:a:0",
                 "-vn",
+                "-sn",
+                "-dn",
                 "-af",
                 "aresample=48000:async=1:first_pts=0",
                 "-ac",

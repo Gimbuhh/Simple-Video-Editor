@@ -38,6 +38,33 @@ impl Request {
                 || active.steps != 0)
     }
 }
+
+fn audio_filter(next: &Request) -> String {
+    let duration = (next.end - next.start).max(0.0);
+    let mut audio = format!(
+        "lavfi=[volume={}dB",
+        if next.adjustment.muted || next.adjustment.audio_separated {
+            -120.0
+        } else {
+            next.adjustment.gain_db
+        }
+    );
+    if next.adjustment.fade_in > 0.0 {
+        audio.push_str(&format!(
+            ",afade=t=in:st={}:d={}",
+            next.start, next.adjustment.fade_in
+        ));
+    }
+    if next.adjustment.fade_out > 0.0 {
+        audio.push_str(&format!(
+            ",afade=t=out:st={}:d={}",
+            next.end - next.adjustment.fade_out.min(duration),
+            next.adjustment.fade_out.min(duration)
+        ));
+    }
+    audio.push(']');
+    audio
+}
 #[derive(Clone, Default)]
 pub struct Status {
     pub generation: u64,
@@ -161,14 +188,13 @@ impl Playback {
                                 .as_ref()
                                 .is_none_or(|c| c.generation != next.generation);
                             if replace {
+                                let prev_bounds = current.as_ref().map(|c| (c.start, c.end));
                                 let reuse = current.as_ref().is_some_and(|c| {
                                     c.source == next.source
                                         && c.source.is_some()
                                         && c.adjustment == next.adjustment
                                         && c.output == next.output
                                         && c.hdr_preview == next.hdr_preview
-                                        && c.start == next.start
-                                        && c.end == next.end
                                 });
                                 *state.lock().unwrap() = Status {
                                     generation: next.generation,
@@ -374,33 +400,13 @@ impl Playback {
                                         }
                                         player.set("aid", aid.as_deref().unwrap_or("no"))?;
                                         audio_track = aid;
-                                        let duration = next.end - next.start;
-                                        let mut audio = format!(
-                                            "lavfi=[volume={}dB",
-                                            if next.adjustment.muted
-                                                || next.adjustment.audio_separated
-                                            {
-                                                -120.0
-                                            } else {
-                                                next.adjustment.gain_db
-                                            }
-                                        );
-                                        if next.adjustment.fade_in > 0.0 {
-                                            audio.push_str(&format!(
-                                                ",afade=t=in:st={}:d={}",
-                                                next.start, next.adjustment.fade_in
-                                            ));
-                                        }
-                                        if next.adjustment.fade_out > 0.0 {
-                                            audio.push_str(&format!(
-                                                ",afade=t=out:st={}:d={}",
-                                                next.end - next.adjustment.fade_out.min(duration),
-                                                next.adjustment.fade_out.min(duration)
-                                            ));
-                                        }
-                                        audio.push(']');
-                                        player.set("af", &audio)?;
+                                        player.set("af", &audio_filter(&next))?;
                                     }
+                                } else if prev_bounds != Some((next.start, next.end))
+                                    && (next.adjustment.fade_in > 0.0
+                                        || next.adjustment.fade_out > 0.0)
+                                {
+                                    player.set("af", &audio_filter(&next))?;
                                 }
                                 if let Some(source) = &next.source {
                                     // Decode past an exclusive trim boundary if necessary,

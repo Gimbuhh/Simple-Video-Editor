@@ -186,6 +186,15 @@ pub enum Command {
         source_duration: f64,
         rate: FrameRate,
     },
+    /// Trim a section while keeping its timeline start anchored (no leading gap
+    /// introduced on standalone sections). Joined following clips still ripple.
+    TrimAnchored {
+        clip: ClipId,
+        start: f64,
+        end: f64,
+        source_duration: f64,
+        rate: FrameRate,
+    },
     /// During a trim gesture the pointer edge moves without closing its gap.
     /// Commit with `Trim` against the original timeline to ripple joined clips.
     PreviewTrim {
@@ -295,6 +304,7 @@ impl<M: Clone> Editor<M> {
             Ok(id)
         };
         let preview_trim = matches!(&command, Command::PreviewTrim { .. });
+        let anchored_trim = matches!(&command, Command::TrimAnchored { .. });
         match command {
             Command::Replace { clips: replacement } => {
                 clips = replacement;
@@ -316,6 +326,13 @@ impl<M: Clone> Editor<M> {
                     available_position(&clips, clip, position, rate, snap)?;
             }
             Command::Trim {
+                clip,
+                mut start,
+                mut end,
+                source_duration,
+                rate,
+            }
+            | Command::TrimAnchored {
                 clip,
                 mut start,
                 mut end,
@@ -355,7 +372,7 @@ impl<M: Clone> Editor<M> {
                 let joined = last > index
                     || index > 0 && (previous - original.timeline_start).abs() < POSITION_TOLERANCE;
                 let frame = rate.frame_seconds();
-                if joined {
+                if joined || anchored_trim {
                     let maximum = original.duration()
                         + ((next - clips[last].timeline_end()) / frame + 1e-8).floor() * frame;
                     if preview_trim {
@@ -382,7 +399,7 @@ impl<M: Clone> Editor<M> {
                         return Err(EditError("Trim overlaps another clip"));
                     }
                 }
-                let position = if joined && !preview_trim {
+                let position = if (joined || anchored_trim) && !preview_trim {
                     original.timeline_start
                 } else {
                     (original.timeline_start + start - original.source_in).max(previous)
@@ -979,5 +996,42 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 100);
+    }
+    #[test]
+    fn anchored_trim_keeps_standalone_position_preserves_gaps_and_undoes_atomically() {
+        let initial = Timeline::new(vec![
+            Clip {
+                id: ClipId(1),
+                source: SourceId(1),
+                source_in: 0.0,
+                source_out: 60.0,
+                timeline_start: 0.0,
+            },
+            Clip {
+                id: ClipId(2),
+                source: SourceId(1),
+                source_in: 0.0,
+                source_out: 10.0,
+                timeline_start: 70.0,
+            },
+        ])
+        .unwrap();
+        let mut editor = Editor::new(initial.clone()).unwrap();
+        editor
+            .apply(Command::TrimAnchored {
+                clip: ClipId(1),
+                start: 20.0,
+                end: 35.0,
+                source_duration: 60.0,
+                rate: FrameRate::new(30, 1).unwrap(),
+            })
+            .unwrap();
+        assert_eq!(editor.timeline().clips()[0].timeline_start, 0.0);
+        assert_eq!(editor.timeline().clips()[0].source_in, 20.0);
+        assert_eq!(editor.timeline().clips()[0].source_out, 35.0);
+        // Separate gapped section stays completely untouched.
+        assert_eq!(editor.timeline().clips()[1].timeline_start, 70.0);
+        assert!(editor.undo());
+        assert_eq!(editor.timeline(), &initial);
     }
 }

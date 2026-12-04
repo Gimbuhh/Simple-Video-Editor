@@ -11,7 +11,7 @@ if (!(Test-Path -LiteralPath $editorCargo)) {
     & $editorRustInstaller -y --no-modify-path --profile minimal --default-host $editorRustTools.Host --default-toolchain $editorRustVersion -c rustfmt -c clippy
     if ($LASTEXITCODE -ne 0) { throw 'Workspace Rust installation failed.' }
 } else {
-    & (Join-Path $env:CARGO_HOME 'bin/rustup.exe') toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update --no-update -c rustfmt -c clippy
+    & (Join-Path $env:CARGO_HOME 'bin/rustup.exe') toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update -c rustfmt -c clippy
     if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain restoration failed.' }
 }
 & (Join-Path $env:CARGO_HOME 'bin/rustup.exe') set auto-self-update disable
@@ -23,9 +23,10 @@ $editorLlvmBin = Join-Path $editorRustDevelopment '.tools/llvm/bin'
 if (!(Test-Path -LiteralPath (Join-Path $editorLlvmBin 'dlltool.exe')) -or !(Test-Path -LiteralPath (Join-Path $editorLlvmBin 'ld.lld.exe')) -or !(Test-Path -LiteralPath (Join-Path $editorLlvmBin 'llvm-rc.exe')) -or !(Test-Path -LiteralPath (Join-Path $editorLlvmBin 'llvm-cvtres.exe')) -or !(Test-Path -LiteralPath (Join-Path $editorRustDevelopment '.tools/llvm/lib/libshlwapi.a'))) {
     $editorLlvmZip = Join-Path $editorRustDevelopment '.tools/llvm-mingw.zip'
     if (!(Test-Path -LiteralPath $editorLlvmZip) -or (Get-FileHash -LiteralPath $editorLlvmZip -Algorithm SHA256).Hash -ine $editorRustTools.LlvmSha256) {
-        Invoke-WebRequest -Uri $editorRustTools.LlvmUrl -OutFile $editorLlvmZip
+        Invoke-WebRequest -Uri $editorRustTools.LlvmUrl -OutFile $editorLlvmZip -UseBasicParsing
     }
     if ((Get-FileHash -LiteralPath $editorLlvmZip -Algorithm SHA256).Hash -ine $editorRustTools.LlvmSha256) { throw 'LLVM archive checksum mismatch.' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
     New-Item -ItemType Directory -Path $editorLlvmBin -Force | Out-Null
     $editorLlvmArchive = [IO.Compression.ZipFile]::OpenRead($editorLlvmZip)
     try {

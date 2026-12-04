@@ -39,7 +39,7 @@ Copy-Item -LiteralPath (Join-Path $editorWorkspace 'README.md'),(Join-Path $edit
 Get-ChildItem -LiteralPath (Join-Path $editorWorkspace 'docs') -Filter '*.md' -File | Copy-Item -Destination $editorRustDocs
 New-Item -ItemType Directory -Path (Join-Path $editorRustDocs 'release-notes'),(Join-Path $editorRustDocs 'images') -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $editorWorkspace 'release-notes') -Filter '*.md' -File | Copy-Item -Destination (Join-Path $editorRustDocs 'release-notes')
-Copy-Item -LiteralPath (Join-Path $editorWorkspace 'docs/images/editor.png') -Destination (Join-Path $editorRustDocs 'images')
+Get-ChildItem -LiteralPath (Join-Path $editorWorkspace 'docs/images') -Filter '*.png' -File | Copy-Item -Destination (Join-Path $editorRustDocs 'images')
 foreach($editorRustDocument in Get-ChildItem -LiteralPath $editorRustDocs -Filter '*.md' -File){
     $editorRustText=[IO.File]::ReadAllText($editorRustDocument.FullName).Replace('](docs/','](').Replace('](../','](')
     [IO.File]::WriteAllText($editorRustDocument.FullName,$editorRustText,[Text.UTF8Encoding]::new($false))
@@ -58,7 +58,7 @@ foreach ($editorRustDependency in $editorRustMetadata.packages | Where-Object so
         $editorRustLicenseFolder=Join-Path $editorRustLicenses "rust/$($editorRustDependency.name)-$($editorRustDependency.version)"
         New-Item -ItemType Directory -Path $editorRustLicenseFolder -Force | Out-Null
         foreach($editorRustLicenseFile in $editorRustDependencyLicenses){
-            $editorRustRelative=[IO.Path]::GetRelativePath($editorRustDependencyRoot,$editorRustLicenseFile.FullName)
+            $editorRustRelative=$editorRustLicenseFile.FullName.Substring($editorRustDependencyRoot.Length).TrimStart('\','/')
             $editorRustLicenseTarget=Join-Path $editorRustLicenseFolder $editorRustRelative
             New-Item -ItemType Directory -Path (Split-Path -Parent $editorRustLicenseTarget) -Force | Out-Null
             Copy-Item -LiteralPath $editorRustLicenseFile.FullName -Destination $editorRustLicenseTarget
