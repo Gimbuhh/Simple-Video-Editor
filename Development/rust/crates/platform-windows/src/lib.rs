@@ -1,8 +1,10 @@
 //! Windows UI/file-system boundary. Editor rules remain outside this crate.
 mod diagnostics;
 mod display;
+mod shell_com;
 pub use diagnostics::trace_verification_crashes;
 pub use display::{DisplayColor, display_color};
+pub use shell_com::{choose_folder, create_shortcut};
 use std::{
     io,
     os::windows::ffi::OsStrExt,
@@ -547,78 +549,6 @@ pub fn desktop_directory() -> Option<PathBuf> {
             .map(|home| PathBuf::from(home).join("Desktop"))
             .filter(|p| p.is_dir())
     })
-}
-
-/// Open a native Windows folder picker dialog.
-pub fn choose_folder(owner: isize, title: &str) -> io::Result<Option<PathBuf>> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);\
-$s=New-Object -ComObject Shell.Application;\
-$f=$s.BrowseForFolder([int]$env:SVE_OWNER,$env:SVE_TITLE,0x0041,0);\
-if($f -and $f.Self -and $f.Self.Path){[Console]::Write($f.Self.Path)}";
-    let output = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-STA",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            script,
-        ])
-        .env("SVE_OWNER", owner.to_string())
-        .env("SVE_TITLE", title)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other("Windows could not open the folder picker"));
-    }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if text.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(PathBuf::from(text)))
-    }
-}
-
-/// Create a Windows `.lnk` shortcut silently without flashing a console window.
-pub fn create_shortcut(
-    shortcut_path: &Path,
-    target_exe: &Path,
-    arguments: &str,
-    working_dir: &Path,
-    description: &str,
-) -> io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:SVE_LNK_PATH);\
-$s.TargetPath=$env:SVE_LNK_TARGET;\
-$s.Arguments=$env:SVE_LNK_ARGS;\
-$s.WorkingDirectory=$env:SVE_LNK_WORKDIR;\
-$s.IconLocation=$env:SVE_LNK_TARGET+',0';\
-$s.Description=$env:SVE_LNK_DESC;\
-$s.Save()";
-    let status = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            script,
-        ])
-        .env("SVE_LNK_PATH", shortcut_path)
-        .env("SVE_LNK_TARGET", target_exe)
-        .env("SVE_LNK_ARGS", arguments)
-        .env("SVE_LNK_WORKDIR", working_dir)
-        .env("SVE_LNK_DESC", description)
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()?;
-    if !status.success() {
-        return Err(io::Error::other("Windows could not create the shortcut"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
