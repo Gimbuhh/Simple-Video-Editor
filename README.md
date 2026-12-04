@@ -45,10 +45,10 @@ Press one button while gaming to save an NVIDIA Shadowplay Instant Replay and ha
 
 1. Open **Simple Video Editor.exe**, click **…** (top right), and choose **Stream Deck setup…**.
 2. Confirm the auto-detected capture folder (it finds your Shadowplay recording folder automatically, or falls back to Windows Videos) and keep **Stage for review** (default—press `Space` to preview the highlight, adjust handles if needed, or click **Accept**) or switch to **Auto-trim highlight** (`Ctrl+Z` restores the full clip).
-3. Click **Create Desktop shortcut**.
+3. Click **Save shortcut…** and choose where to save `Quick Clip - Simple Video Editor.lnk` (or click **Copy command**).
 4. In the Elgato Stream Deck app, drag a **Multi Action** onto an empty key and add two actions:
    - **System → Hotkey**: your NVIDIA Shadowplay **Save Instant Replay** shortcut (usually `Alt+F10`).
-   - **System → Open**: click **Browse** and select `Quick Clip - Simple Video Editor` on your Desktop.
+   - **System → Open**: click **Browse** and select the `Quick Clip - Simple Video Editor.lnk` shortcut you saved (or paste the copied command).
 5. *(Optional)* Set the Multi Action button icon to [stream-deck-icon.png](docs/images/stream-deck-icon.png).
 
 ## Development

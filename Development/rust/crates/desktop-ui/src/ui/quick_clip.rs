@@ -472,7 +472,7 @@ impl EditorApp {
                         paint_step_circle(ui, "2");
                         ui.label(
                             egui::RichText::new(
-                                "Add System → Open pointing to the Desktop shortcut below, or paste the copied command.",
+                                "Add System → Open pointing to the shortcut you save below, or paste the copied command.",
                             )
                             .size(12.2)
                             .color(theme::SECONDARY),
@@ -541,7 +541,10 @@ impl EditorApp {
                                 },
                                 fg,
                             );
-                            ui.label(egui::RichText::new(status).size(12.2).color(fg));
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(status).size(12.2).color(fg))
+                                    .wrap(),
+                            );
                         });
                     });
             }
@@ -554,10 +557,11 @@ impl EditorApp {
                     theme::ButtonTone::Primary,
                     Some(icons::Icon::Link),
                     None,
-                    "Create Desktop shortcut",
-                    Vec2::new(186.0, 32.0),
+                    "Save shortcut…",
+                    Vec2::new(146.0, 32.0),
                     32.0,
                 )
+                .on_hover_text("Choose where to save the Windows .lnk shortcut for Stream Deck")
                 .clicked()
                 {
                     create_shortcut = true;
@@ -635,44 +639,57 @@ impl EditorApp {
             }
         }
         if create_shortcut {
-            match (
-                std::env::current_exe(),
-                platform_windows::desktop_directory(),
-            ) {
-                (Ok(exe), Some(desktop)) => {
-                    let shortcut_name = "Quick Clip - Simple Video Editor.lnk";
-                    let shortcut_path = desktop.join(shortcut_name);
-                    let arguments = crate::startup::quick_clip_arguments(
-                        self.quick_clip.custom_folder.as_deref(),
-                        self.quick_clip.auto_apply,
-                    );
-                    let working_dir = exe.parent().unwrap_or(desktop.as_path());
-                    match platform_windows::create_shortcut(
-                        &shortcut_path,
-                        &exe,
-                        &arguments,
-                        working_dir,
-                        "Catch the latest capture clip in the background with Simple Video Editor",
+            match std::env::current_exe() {
+                Ok(exe) => {
+                    let default_dir = exe
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .or_else(platform_windows::desktop_directory);
+                    match platform_windows::choose_shortcut_save_path(
+                        self.owner,
+                        default_dir.as_deref(),
+                        "Quick Clip - Simple Video Editor.lnk",
                     ) {
-                        Ok(()) => {
-                            self.quick_clip.status =
-                                Some((format!("Created Desktop shortcut: {shortcut_name}"), false));
+                        Ok(Some(shortcut_path)) => {
+                            let arguments = crate::startup::quick_clip_arguments(
+                                self.quick_clip.custom_folder.as_deref(),
+                                self.quick_clip.auto_apply,
+                            );
+                            let working_dir = exe
+                                .parent()
+                                .or_else(|| shortcut_path.parent())
+                                .unwrap_or_else(|| Path::new("."));
+                            match platform_windows::create_shortcut(
+                                &shortcut_path,
+                                &exe,
+                                &arguments,
+                                working_dir,
+                                "Catch the latest capture clip in the background with Simple Video Editor",
+                            ) {
+                                Ok(()) => {
+                                    self.quick_clip.status = Some((
+                                        format!("Saved shortcut: {}", shortcut_path.display()),
+                                        false,
+                                    ));
+                                }
+                                Err(error) => {
+                                    self.quick_clip.status =
+                                        Some((format!("Could not create shortcut: {error}"), true));
+                                }
+                            }
                         }
+                        Ok(None) => {}
                         Err(error) => {
                             self.quick_clip.status =
-                                Some((format!("Could not create shortcut: {error}"), true));
+                                Some((format!("Could not open save dialog: {error}"), true));
                         }
                     }
                 }
-                (Err(error), _) => {
+                Err(error) => {
                     self.quick_clip.status = Some((
                         format!("Could not locate the editor executable: {error}"),
                         true,
                     ));
-                }
-                (_, None) => {
-                    self.quick_clip.status =
-                        Some(("Could not locate your Desktop folder.".into(), true));
                 }
             }
         }

@@ -48,10 +48,10 @@ You can trigger an Instant Replay capture and have Simple Video Editor prepare t
 1. Open Simple Video Editor, click **…** (More options) at the top right, and choose **Stream Deck setup…**.
 2. Simple Video Editor automatically detects your NVIDIA Shadowplay recording folder (falling back to your Windows Videos folder), or you can click **Choose folder…** to pick a different folder.
 3. Choose **Stage for review** (default—parks the preview at the highlight start so you can press `Space` to watch, adjust handles, or click **Accept**) or **Auto-trim highlight** (`Ctrl+Z` restores the full clip).
-4. Click **Create Desktop shortcut** (or **Copy command**).
+4. Click **Save shortcut…** to choose where to save `Quick Clip - Simple Video Editor.lnk` (or click **Copy command**).
 5. In the Elgato Stream Deck app, create a **Multi Action** with two steps:
    - **System → Hotkey**: your NVIDIA Shadowplay **Save Instant Replay** shortcut (usually `Alt+F10`).
-   - **System → Open**: click **Browse** and pick the `Quick Clip - Simple Video Editor` shortcut on your Desktop (or paste the copied command).
+   - **System → Open**: click **Browse** and pick the `Quick Clip - Simple Video Editor.lnk` shortcut you saved (or paste the copied command).
 6. *(Optional)* Set the Multi Action button icon to [stream-deck-icon.png](images/stream-deck-icon.png) (included in `docs/images/stream-deck-icon.png` inside both the repository and portable ZIP).
 
 If Simple Video Editor is already running (minimized on your taskbar or open on another monitor), pressing the button again hands the new clip to the existing window and opens it in a **new tab** with its suggested trim ready, rather than launching duplicate windows. You can also open a blank tab anytime from **File → New tab**.

@@ -1906,7 +1906,7 @@ impl EditorApp {
             let quick_clip = ui
                 .add_enabled_ui(!self.busy, |ui| theme::menu_item(ui, "Stream Deck setup…"))
                 .inner
-                .on_hover_text("Create a Desktop shortcut or copy the background launch command for Stream Deck and Shadowplay.");
+                .on_hover_text("Save a Stream Deck shortcut or copy the background launch command for Shadowplay.");
             if quick_clip.clicked() {
                 self.open_quick_clip_setup();
                 ui.close();

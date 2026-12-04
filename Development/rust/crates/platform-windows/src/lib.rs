@@ -343,6 +343,74 @@ pub fn choose_files(owner: isize, save: bool, projects: bool) -> io::Result<Vec<
         .collect())
 }
 
+fn ensure_lnk_extension(path: PathBuf) -> PathBuf {
+    let has_lnk = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+    if has_lnk {
+        return path;
+    }
+    let mut os = path.into_os_string();
+    os.push(".lnk");
+    PathBuf::from(os)
+}
+
+/// Open a native Windows Save As dialog to choose where to save a `.lnk` shortcut.
+pub fn choose_shortcut_save_path(
+    owner: isize,
+    default_dir: Option<&Path>,
+    default_name: &str,
+) -> io::Result<Option<PathBuf>> {
+    let mut buffer = vec![0_u16; 4096];
+    let name_units: Vec<u16> = default_name.encode_utf16().collect();
+    if name_units.len() < buffer.len() {
+        buffer[..name_units.len()].copy_from_slice(&name_units);
+    }
+    let filter: Vec<u16> = "Windows Shortcut (*.lnk)\0*.lnk\0All files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let extension: Vec<u16> = "lnk\0".encode_utf16().collect();
+    let title: Vec<u16> = "Save Stream Deck shortcut\0".encode_utf16().collect();
+    let initial_dir = default_dir
+        .filter(|dir| dir.is_dir())
+        .map(|dir| wide(dir.as_os_str()));
+    // SAFETY: zero initialization and cbSize follow OPENFILENAMEW's ABI. Owned
+    // UTF-16 buffers remain valid throughout the modal native dialog call.
+    unsafe {
+        let mut dialog: OPENFILENAMEW = std::mem::zeroed();
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.hwndOwner = owner;
+        dialog.lpstrFilter = filter.as_ptr();
+        dialog.lpstrFile = buffer.as_mut_ptr();
+        dialog.nMaxFile = buffer.len() as u32;
+        dialog.lpstrDefExt = extension.as_ptr();
+        dialog.lpstrTitle = title.as_ptr();
+        if let Some(dir) = &initial_dir {
+            dialog.lpstrInitialDir = dir.as_ptr();
+        }
+        dialog.Flags = OFN_EXPLORER
+            | OFN_NOCHANGEDIR
+            | OFN_PATHMUSTEXIST
+            | OFN_OVERWRITEPROMPT
+            | OFN_NODEREFERENCELINKS;
+        if GetSaveFileNameW(&mut dialog) == 0 {
+            let code = CommDlgExtendedError();
+            return if code == 0 {
+                Ok(None)
+            } else {
+                Err(io::Error::other(format!("File dialog failed ({code})")))
+            };
+        }
+    }
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    if len == 0 {
+        return Ok(None);
+    }
+    let chosen = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
+    Ok(Some(ensure_lnk_extension(chosen)))
+}
+
 pub fn confirm(owner: isize, message: &str, title: &str) -> bool {
     unsafe {
         MessageBoxW(
@@ -637,5 +705,25 @@ mod video_region_tests {
         let meta = std::fs::metadata(&temp_lnk).unwrap();
         assert!(meta.len() > 64);
         let _ = std::fs::remove_file(&temp_lnk);
+    }
+
+    #[test]
+    fn ensure_lnk_extension_preserves_existing_and_appends_when_missing() {
+        assert_eq!(
+            ensure_lnk_extension(PathBuf::from(r"C:\Shortcuts\Quick Clip.lnk")),
+            PathBuf::from(r"C:\Shortcuts\Quick Clip.lnk")
+        );
+        assert_eq!(
+            ensure_lnk_extension(PathBuf::from(r"C:\Shortcuts\Quick Clip.LNK")),
+            PathBuf::from(r"C:\Shortcuts\Quick Clip.LNK")
+        );
+        assert_eq!(
+            ensure_lnk_extension(PathBuf::from(r"C:\Shortcuts\Quick Clip")),
+            PathBuf::from(r"C:\Shortcuts\Quick Clip.lnk")
+        );
+        assert_eq!(
+            ensure_lnk_extension(PathBuf::from(r"C:\Shortcuts\Quick Clip 1.2")),
+            PathBuf::from(r"C:\Shortcuts\Quick Clip 1.2.lnk")
+        );
     }
 }

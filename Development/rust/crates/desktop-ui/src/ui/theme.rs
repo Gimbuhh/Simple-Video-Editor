@@ -10,15 +10,15 @@ pub(super) const SURFACE_SUBTLE: Color32 = Color32::from_rgb(21, 24, 31);
 pub(super) const HOVER: Color32 = Color32::from_rgb(36, 40, 51);
 pub(super) const BORDER: Color32 = Color32::from_rgb(35, 39, 48);
 pub(super) const BORDER_STRONG: Color32 = Color32::from_rgb(56, 62, 76);
-pub(super) const BORDER_TOP: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 20);
+const BORDER_TOP: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 20);
 pub(super) const TEXT: Color32 = Color32::from_rgb(242, 244, 248);
 pub(super) const SECONDARY: Color32 = Color32::from_rgb(154, 163, 178);
 pub(super) const MUTED: Color32 = Color32::from_rgb(102, 111, 128);
 pub(super) const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
 pub(super) const ACCENT_SOFT: Color32 = Color32::from_rgb(96, 165, 250);
 pub(super) const PRIMARY: Color32 = Color32::from_rgb(37, 99, 235);
-pub(super) const PRIMARY_TOP: Color32 = Color32::from_rgb(59, 130, 246);
-pub(super) const PRIMARY_HOVER: Color32 = Color32::from_rgb(79, 143, 248);
+const PRIMARY_TOP: Color32 = Color32::from_rgb(59, 130, 246);
+const PRIMARY_HOVER: Color32 = Color32::from_rgb(79, 143, 248);
 pub(super) const SELECTED: Color32 = Color32::from_rgb(24, 35, 54);
 pub(super) const AUDIO: Color32 = Color32::from_rgb(16, 22, 33);
 pub(super) const WAVE: Color32 = Color32::from_rgb(107, 168, 245);
@@ -97,19 +97,24 @@ pub(super) fn top_bar_frame() -> egui::Frame {
 }
 
 pub(super) fn configure(ctx: &egui::Context) {
+    configure_with_system_fonts(ctx, true);
+}
+
+fn configure_with_system_fonts(ctx: &egui::Context, load_system_fonts: bool) {
     let mut fonts = egui::FontDefinitions::default();
+    let semibold = egui::FontFamily::Name("ui-semibold".into());
+    // Always bind "ui-semibold" to Proportional first so widgets referencing it
+    // never panic if Segoe UI Semibold is missing on a machine.
+    let prop_fallback = fonts.families[&egui::FontFamily::Proportional].clone();
+    fonts.families.insert(semibold.clone(), prop_fallback);
     let mut heading = egui::FontFamily::Proportional;
     // Use installed Windows fonts without redistributing their files. The
     // bundled egui fonts remain the fallback on machines without these faces.
-    if let Some(windows) = std::env::var_os("WINDIR") {
+    if load_system_fonts && let Some(windows) = std::env::var_os("WINDIR") {
         let directory = PathBuf::from(windows).join("Fonts");
         for (name, file, family) in [
             ("windows-ui", "segoeui.ttf", egui::FontFamily::Proportional),
-            (
-                "windows-semibold",
-                "seguisb.ttf",
-                egui::FontFamily::Name("ui-semibold".into()),
-            ),
+            ("windows-semibold", "seguisb.ttf", semibold),
             ("windows-mono", "consola.ttf", egui::FontFamily::Monospace),
         ] {
             if let Ok(bytes) = std::fs::read(directory.join(file)) {
@@ -201,36 +206,6 @@ pub(super) fn configure(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-// Center the painted glyphs, not the font's advance/line box. Font bearings
-// and unused ascent/descent otherwise make a mathematically centered label drift.
-#[cfg(test)]
-pub(super) struct ActionButton {
-    text: egui::WidgetText,
-    fill: Option<Color32>,
-    stroke: Option<Stroke>,
-    frame: Option<bool>,
-    min_size: Vec2,
-    row_baseline: bool,
-}
-#[cfg(test)]
-pub(super) fn button(text: impl Into<egui::WidgetText>) -> ActionButton {
-    ActionButton {
-        text: text.into(),
-        fill: None,
-        stroke: None,
-        frame: None,
-        min_size: Vec2::ZERO,
-        row_baseline: false,
-    }
-}
-/// Inline text actions share the same line metrics as adjacent labels.
-#[cfg(test)]
-pub(super) fn row_button(text: impl Into<egui::WidgetText>) -> ActionButton {
-    ActionButton {
-        row_baseline: true,
-        ..button(text)
-    }
-}
 pub(super) fn action_row<R>(
     ui: &mut egui::Ui,
     contents: impl FnOnce(&mut egui::Ui) -> R,
@@ -252,107 +227,6 @@ pub(super) fn action_row<R>(
         ui.horizontal(contents)
     })
     .inner
-}
-#[cfg(test)]
-impl ActionButton {
-    pub(super) fn fill(mut self, fill: Color32) -> Self {
-        self.fill = Some(fill);
-        self
-    }
-    pub(super) fn stroke(mut self, stroke: Stroke) -> Self {
-        self.stroke = Some(stroke);
-        self.frame = Some(true);
-        self
-    }
-    pub(super) fn min_size(mut self, size: Vec2) -> Self {
-        self.min_size = size;
-        self
-    }
-}
-#[cfg(test)]
-impl egui::Widget for ActionButton {
-    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
-        let padding = if self.frame.unwrap_or(ui.visuals().button_frame) {
-            ui.spacing().button_padding
-        } else {
-            Vec2::ZERO
-        };
-        let galley = self.text.into_galley(
-            ui,
-            None,
-            (ui.available_width() - 2.0 * padding.x).max(0.0),
-            egui::TextStyle::Button,
-        );
-        let slot = ui.next_auto_id().with("action-label");
-        let mut button =
-            egui::Button::new(egui::Atom::custom(slot, galley.size())).min_size(self.min_size);
-        if let Some(fill) = self.fill {
-            button = button.fill(fill);
-        }
-        if let Some(stroke) = self.stroke {
-            button = button.stroke(stroke);
-        }
-        if let Some(frame) = self.frame {
-            button = button.frame(frame);
-        }
-        // Keep egui's input, focus, disabled rendering, frames and hit testing.
-        let response = button.atom_ui(ui).response;
-        paint_button_label(ui, &response, galley, self.row_baseline);
-        response
-    }
-}
-
-#[cfg(test)]
-pub(super) fn menu_button<R>(
-    ui: &mut egui::Ui,
-    text: impl Into<egui::WidgetText>,
-    contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> egui::InnerResponse<Option<R>> {
-    let galley = text.into().into_galley(
-        ui,
-        None,
-        (ui.available_width() - 2.0 * ui.spacing().button_padding.x).max(0.0),
-        egui::TextStyle::Button,
-    );
-    let slot = ui.next_auto_id().with("menu-label");
-    let menu = ui.menu_button(egui::Atom::custom(slot, galley.size()), contents);
-    paint_button_label(ui, &menu.response, galley, false);
-    menu
-}
-
-#[cfg(test)]
-fn paint_button_label(
-    ui: &egui::Ui,
-    response: &egui::Response,
-    galley: Arc<egui::Galley>,
-    row_baseline: bool,
-) {
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), galley.text())
-    });
-    if ui.is_rect_visible(response.rect) {
-        let ink = if galley.mesh_bounds.is_positive() {
-            galley.mesh_bounds
-        } else {
-            galley.rect
-        };
-        let origin = Pos2::new(
-            response.rect.center().x - ink.center().x,
-            response.rect.center().y
-                - if row_baseline {
-                    galley.rect.center().y
-                } else {
-                    ink.center().y
-                },
-        );
-        let ppp = ui.pixels_per_point();
-        let origin = Pos2::new(
-            (origin.x * ppp).round() / ppp,
-            (origin.y * ppp).round() / ppp,
-        );
-        ui.painter()
-            .galley(origin, galley, ui.style().interact(response).text_color());
-    }
 }
 
 /// Compact studio toggle pill (replaces raw checkboxes in toolbars/headers)
@@ -1143,268 +1017,139 @@ pub(super) fn transport_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_input(scale: f32) -> egui::RawInput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 240.0))),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        input
+    }
+
     #[test]
-    fn action_rows_paint_labels_on_a_shared_baseline() {
-        for fallback in [false, true] {
+    fn studio_buttons_center_ink_and_align_baselines_across_descenders() {
+        for load_system_fonts in [true, false] {
             let ctx = egui::Context::default();
-            configure(&ctx);
-            if fallback {
-                ctx.set_fonts(egui::FontDefinitions::default());
-                ctx.style_mut(|s| {
-                    s.text_styles
-                        .insert(egui::TextStyle::Heading, FontId::proportional(15.0));
-                });
-            }
-            for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
-                for timeline in [false, true] {
-                    for enabled in [false, true] {
-                        let mut input = egui::RawInput {
-                            screen_rect: Some(Rect::from_min_size(
-                                Pos2::ZERO,
-                                Vec2::new(900.0, 200.0),
-                            )),
-                            ..Default::default()
-                        };
-                        input
-                            .viewports
-                            .get_mut(&egui::ViewportId::ROOT)
-                            .unwrap()
-                            .native_pixels_per_point = Some(scale);
-                        let mut buttons = Vec::new();
-                        let mut spinner = Rect::NOTHING;
-                        let output = ctx.run(input, |ctx| {
-                            egui::CentralPanel::default().show(ctx, |ui| {
-                                action_row(ui, |ui| {
-                                    if timeline {
-                                        ui.heading("Timeline");
-                                        ui.separator();
-                                        for label in
-                                            ["Undo", "Redo", "Split", "Delete", "Suggest highlight"]
-                                        {
-                                            buttons.push((
-                                                label,
-                                                ui.add_enabled(enabled, row_button(label)).rect,
-                                            ));
-                                        }
-                                    } else {
-                                        spinner = ui.spinner().rect;
-                                        ui.label("Exporting…");
-                                        buttons.push((
-                                            "Cancel",
-                                            ui.add_enabled(enabled, row_button("Cancel")).rect,
-                                        ));
-                                    }
-                                });
-                            });
+            configure_with_system_fonts(&ctx, load_system_fonts);
+            ctx.enable_accesskit();
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let mut rects = Vec::new();
+                let output = ctx.run(test_input(scale), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            for (label, tone) in [
+                                ("Save", ButtonTone::Ghost),
+                                ("Suggest highlight", ButtonTone::Amber),
+                                ("Reset", ButtonTone::Soft),
+                                ("Export", ButtonTone::Primary),
+                            ] {
+                                let resp = studio_button(
+                                    ui,
+                                    tone,
+                                    None,
+                                    None,
+                                    label,
+                                    Vec2::new(110.0, 32.0),
+                                    32.0,
+                                );
+                                rects.push((label, resp.rect));
+                            }
                         });
-                        let text = |label: &str| {
-                            output
-                                .shapes
-                                .iter()
-                                .find_map(|s| match &s.shape {
-                                    egui::Shape::Text(text) if text.galley.text() == label => {
-                                        Some(text)
-                                    }
-                                    _ => None,
-                                })
-                                .expect("Missing painted row label")
-                        };
-                        // Inspect the actual painted glyph baseline, including the
-                        // galley row offset, rather than comparing widget boxes.
-                        let baseline = |label: &str| {
-                            let text = text(label);
-                            let row = &text.galley.rows[0];
-                            // epaint snaps each TextShape origin during tessellation.
-                            (text.pos.y * scale).round() / scale + row.pos.y + row.glyphs[0].pos.y
-                        };
-                        let reference = baseline(if timeline { "Undo" } else { "Exporting…" });
-                        for (label, rect) in &buttons {
-                            let delta = (baseline(label) - reference) * scale;
-                            assert!(
-                                delta.abs() <= 0.51,
-                                "{label} baseline drifts {delta} pixels: scale={scale}, fallback={fallback}, enabled={enabled}"
-                            );
-                            let text = text(label);
-                            assert!(rect.contains_rect(
-                                text.galley.mesh_bounds.translate(text.pos.to_vec2())
-                            ));
-                            let center = text.pos.x + text.galley.mesh_bounds.center().x;
-                            assert!(((center - rect.center().x) * scale).abs() <= 0.51);
-                        }
-                        if !timeline {
-                            assert!(
-                                ((spinner.center().y - buttons[0].1.center().y) * scale).abs()
-                                    <= 0.51,
-                                "Spinner and Cancel must share the final row center"
-                            );
-                        }
-                    }
+                    });
+                });
+                let find_text = |label: &str| {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(text) if text.galley.text() == label => Some(text),
+                            _ => None,
+                        })
+                        .expect("Missing painted studio_button label")
+                };
+                let baseline = |label: &str| {
+                    let text = find_text(label);
+                    let row = &text.galley.rows[0];
+                    (text.pos.y * scale).round() / scale + row.pos.y + row.glyphs[0].pos.y
+                };
+                let ref_baseline = baseline("Save");
+                let tree = output.platform_output.accesskit_update.unwrap();
+                for (label, rect) in &rects {
+                    let text = find_text(label);
+                    let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+                    assert!(
+                        rect.contains_rect(ink),
+                        "Label {label} escapes button at scale={scale}"
+                    );
+                    let dx = (ink.center().x - rect.center().x) * scale;
+                    assert!(
+                        dx.abs() <= 0.6,
+                        "Label {label} horizontal center drifts {dx}px at scale={scale}"
+                    );
+                    let dy = (baseline(label) - ref_baseline) * scale;
+                    assert!(
+                        dy.abs() <= 0.6,
+                        "Label {label} baseline drifts {dy}px relative to Save at scale={scale}"
+                    );
+                    assert!(tree.nodes.iter().any(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button && node.label() == Some(*label)
+                    }));
                 }
             }
         }
     }
 
     #[test]
-    fn action_labels_center_visible_glyphs_at_each_scale_and_state() {
-        for fallback in [false, true] {
-            let ctx = egui::Context::default();
-            configure(&ctx);
-            ctx.enable_accesskit();
-            if fallback {
-                ctx.set_fonts(egui::FontDefinitions::default());
-                ctx.style_mut(|s| {
-                    s.text_styles
-                        .insert(egui::TextStyle::Heading, FontId::proportional(15.0));
-                });
-            }
-            for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
-                for layout in [
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    egui::Layout::top_down(egui::Align::Min),
-                ] {
-                    for label in [
-                        "+ Import",
-                        "Export",
-                        "Save",
-                        "Reset",
-                        "Trim before",
-                        "Accept",
-                        "Dismiss",
-                        "×",
-                        "Ångström",
-                        "File",
-                        "…",
-                    ] {
-                        for size in [Vec2::ZERO, Vec2::new(140.0, 40.0)] {
-                            if matches!(label, "File" | "…") && size != Vec2::ZERO {
-                                continue;
-                            }
-                            for state in ["rest", "hover", "press", "focus", "disabled"] {
-                                let input = |events| {
-                                    let mut input = egui::RawInput {
-                                        screen_rect: Some(Rect::from_min_size(
-                                            Pos2::ZERO,
-                                            Vec2::new(640.0, 480.0),
-                                        )),
-                                        events,
-                                        ..Default::default()
-                                    };
-                                    input
-                                        .viewports
-                                        .get_mut(&egui::ViewportId::ROOT)
-                                        .unwrap()
-                                        .native_pixels_per_point = Some(scale);
-                                    input
-                                };
-                                let draw = |ctx: &egui::Context| {
-                                    egui::CentralPanel::default()
-                                        .show(ctx, |ui| {
-                                            ui.with_layout(layout, |ui| {
-                                                if matches!(label, "File" | "…") {
-                                                    return ui
-                                                        .add_enabled_ui(state != "disabled", |ui| {
-                                                            menu_button(ui, label, |ui| {
-                                                                ui.label("Menu item");
-                                                            })
-                                                            .response
-                                                        })
-                                                        .inner;
-                                                }
-                                                let mut action = button(label).min_size(size);
-                                                if label == "+ Import" {
-                                                    action =
-                                                        action.stroke(Stroke::new(1.0, BORDER));
-                                                }
-                                                if label == "Export" {
-                                                    action = action.fill(PRIMARY);
-                                                }
-                                                ui.add_enabled(state != "disabled", action)
-                                            })
-                                            .inner
-                                        })
-                                        .inner
-                                };
-                                egui::Popup::close_all(&ctx);
-                                let mut response = None;
-                                let _ = ctx.run(
-                                    input(vec![
-                                        egui::Event::PointerButton {
-                                            pos: Pos2::ZERO,
-                                            button: egui::PointerButton::Primary,
-                                            pressed: false,
-                                            modifiers: Default::default(),
-                                        },
-                                        egui::Event::PointerGone,
-                                    ]),
-                                    |ctx| {
-                                        response = Some(draw(ctx));
-                                    },
-                                );
-                                let response = response.unwrap();
-                                ctx.memory_mut(|m| {
-                                    m.surrender_focus(response.id);
-                                    if state == "focus" {
-                                        m.request_focus(response.id);
-                                    }
-                                });
-                                let mut events = Vec::new();
-                                if state == "hover" || state == "press" {
-                                    events.push(egui::Event::PointerMoved(response.rect.center()));
-                                }
-                                if state == "press" {
-                                    events.push(egui::Event::PointerButton {
-                                        pos: response.rect.center(),
-                                        button: egui::PointerButton::Primary,
-                                        pressed: true,
-                                        modifiers: Default::default(),
-                                    });
-                                }
-                                let mut rect = Rect::NOTHING;
-                                let output = ctx.run(input(events), |ctx| {
-                                    let response = draw(ctx);
-                                    match state {
-                                        "hover" => assert!(response.hovered()),
-                                        "press" => assert!(response.is_pointer_button_down_on()),
-                                        "focus" => assert!(response.has_focus()),
-                                        "disabled" => assert!(!response.enabled()),
-                                        _ => {}
-                                    }
-                                    rect = response.rect;
-                                });
-                                assert!((ctx.pixels_per_point() - scale).abs() < 0.001);
-                                let text = output
-                                    .shapes
-                                    .iter()
-                                    .find_map(|s| match &s.shape {
-                                        egui::Shape::Text(text) if text.galley.text() == label => {
-                                            Some(text)
-                                        }
-                                        _ => None,
-                                    })
-                                    .expect("Missing painted action label");
-                                let center = text.pos + text.galley.mesh_bounds.center().to_vec2();
-                                let delta = (center - rect.center()) * scale;
-                                assert!(
-                                    delta.x.abs() <= 0.51 && delta.y.abs() <= 0.51,
-                                    "Visible label {label} drifts {delta:?} pixels at scale {scale}, {state}, fallback={fallback}, {layout:?}"
-                                );
-                                assert!(
-                                    rect.contains_rect(
-                                        text.galley.mesh_bounds.translate(text.pos.to_vec2())
-                                    ),
-                                    "Action glyphs escape the button"
-                                );
-                                let tree = output.platform_output.accesskit_update.unwrap();
-                                assert!(
-                                    tree.nodes.iter().any(|(_, node)| node.role()
-                                        == egui::accesskit::Role::Button
-                                        && node.label() == Some(label))
-                                );
-                            }
-                        }
+    fn segmented_tabs_and_menu_items_paint_with_aligned_baselines() {
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        for scale in [1.0, 1.5, 2.0] {
+            let mut menu_rects = Vec::new();
+            let output = ctx.run(test_input(scale), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = segmented_tabs(
+                        ui,
+                        egui::Id::new("test-tabs"),
+                        1,
+                        &["Trim", "Audio", "Export"],
+                    );
+                    for item in ["New project", "Stream Deck setup…"] {
+                        menu_rects.push((item, menu_item(ui, item).rect));
                     }
-                }
+                });
+            });
+            let find_text = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => Some(text),
+                        _ => None,
+                    })
+                    .expect("Missing painted tab/menu label")
+            };
+            let tab_y = |label: &str| {
+                let text = find_text(label);
+                let row = &text.galley.rows[0];
+                (text.pos.y * scale).round() / scale + row.pos.y + row.glyphs[0].pos.y
+            };
+            let trim_y = tab_y("Trim");
+            for label in ["Audio", "Export"] {
+                let dy = (tab_y(label) - trim_y) * scale;
+                assert!(
+                    dy.abs() <= 0.6,
+                    "Tab {label} baseline drifts {dy}px relative to Trim"
+                );
+            }
+            for (label, rect) in menu_rects {
+                let text = find_text(label);
+                assert!(rect.width() >= 168.0);
+                assert!(rect.contains_rect(text.galley.mesh_bounds.translate(text.pos.to_vec2())));
             }
         }
     }
@@ -1428,7 +1173,9 @@ mod tests {
             (SECONDARY, SURFACE),
             (TEXT, SELECTED),
             (TEXT, SUGGEST_SURFACE),
+            (SUGGEST_TEXT, SUGGEST_SURFACE),
             (SUGGEST, PANEL),
+            (SUCCESS, SUCCESS_SURFACE),
             (Color32::WHITE, PRIMARY),
         ] {
             let (a, b) = (luminance(foreground), luminance(background));
