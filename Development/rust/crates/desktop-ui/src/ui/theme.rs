@@ -228,22 +228,14 @@ pub(super) fn action_row<R>(
     .inner
 }
 
-/// Compact studio toggle pill (replaces raw checkboxes in toolbars/headers)
+/// Sleek popup menu toggle row with a compact right-aligned switch pill
 /// while retaining standard checkbox accessibility semantics.
-pub(super) fn toggle_pill(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
-    let galley = egui::WidgetText::from(label).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Small,
-    );
-    let dot_space = 14.0;
-    let pad = Vec2::new(9.0, 4.0);
-    let size = Vec2::new(
-        galley.size().x + dot_space + pad.x * 2.0,
-        (galley.size().y + pad.y * 2.0).max(24.0),
-    );
-    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+pub(super) fn menu_toggle(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
+    let font = ui.style().text_styles[&egui::TextStyle::Button].clone();
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font.clone(), TEXT));
+    let switch_w = 24.0;
+    let min_w = (galley.size().x + switch_w + 36.0).max(186.0);
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(min_w, 29.0), Sense::click());
     if response.clicked() {
         *checked = !*checked;
         response.mark_changed();
@@ -254,61 +246,56 @@ pub(super) fn toggle_pill(ui: &mut egui::Ui, checked: &mut bool, label: &str) ->
     if ui.is_rect_visible(rect) {
         let enabled = ui.is_enabled();
         let hover_t = ui.ctx().animate_bool_with_time(
-            response.id.with("pill-hover"),
-            response.hovered() && enabled,
-            0.12,
+            response.id.with("mt-h"),
+            enabled && (response.hovered() || response.has_focus()),
+            0.10,
         );
-        let checked_t =
-            ui.ctx()
-                .animate_bool_with_time(response.id.with("pill-checked"), *checked, 0.14);
-        let fill = lerp_color(
-            lerp_color(Color32::TRANSPARENT, HOVER, hover_t * 0.85),
-            lerp_color(SELECTED, Color32::from_rgb(33, 49, 72), hover_t),
-            checked_t,
-        );
-        let border = lerp_color(
-            lerp_color(BORDER.gamma_multiply(0.7), BORDER_STRONG, hover_t),
-            ACCENT.gamma_multiply(if enabled { 0.85 } else { 0.45 }),
-            checked_t,
-        );
+        let on_t = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("mt-on"), *checked, 0.14);
         let painter = ui.painter();
+        if hover_t > 0.01 {
+            painter.rect_filled(rect, 6.0, HOVER.gamma_multiply(hover_t * 0.95));
+        }
+        let fg = if !enabled {
+            MUTED.gamma_multiply(0.7)
+        } else {
+            lerp_color(TEXT.gamma_multiply(0.92), Color32::WHITE, hover_t)
+        };
+        let cap_y = cap_center_y(ui, font);
+        let ppp = ui.pixels_per_point();
+        let origin = Pos2::new(
+            ((rect.left() + 12.0) * ppp).round() / ppp,
+            ((rect.center().y - cap_y) * ppp).round() / ppp,
+        );
+        painter.galley(origin, galley, fg);
+
+        let track = Rect::from_center_size(
+            Pos2::new(rect.right() - 12.0 - switch_w * 0.5, rect.center().y),
+            Vec2::new(switch_w, 13.0),
+        );
+        let track_fill =
+            lerp_color(SURFACE, PRIMARY, on_t).gamma_multiply(if enabled { 1.0 } else { 0.5 });
+        let track_stroke = lerp_color(BORDER_STRONG, ACCENT_SOFT, on_t);
         painter.rect(
-            rect,
-            12.0,
-            fill,
-            Stroke::new(1.0, border),
+            track,
+            6.5,
+            track_fill,
+            Stroke::new(1.0, track_stroke),
             egui::StrokeKind::Inside,
         );
-        let dot_center = Pos2::new(rect.left() + pad.x + 4.0, rect.center().y);
-        if *checked {
-            painter.circle_filled(
-                dot_center,
-                3.5,
-                ACCENT.gamma_multiply(if enabled { 1.0 } else { 0.5 }),
-            );
-        } else {
-            painter.circle_filled(
-                dot_center,
-                3.0,
-                lerp_color(
-                    SUCCESS.gamma_multiply(0.85),
-                    MUTED,
-                    if enabled { 0.0 } else { 1.0 },
-                ),
-            );
-        }
-        let text_color = if !enabled {
-            MUTED
-        } else {
-            lerp_color(SECONDARY, TEXT, checked_t.max(hover_t * 0.7))
-        };
-        let text_origin = Pos2::new(
-            rect.left() + pad.x + dot_space,
-            rect.center().y - galley.rect.center().y,
+        let knob_x = track.left() + 6.5 + (track.width() - 13.0) * on_t;
+        painter.circle_filled(
+            Pos2::new(knob_x, track.center().y),
+            4.2,
+            if enabled {
+                lerp_color(SECONDARY, Color32::WHITE, on_t)
+            } else {
+                MUTED
+            },
         );
-        painter.galley(text_origin, galley, text_color);
     }
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Visual tone for Studio Craft interactive buttons.
@@ -337,7 +324,7 @@ pub(super) fn cap_center_y(ui: &egui::Ui, font: FontId) -> f32 {
 pub(super) fn menu_item(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let font = ui.style().text_styles[&egui::TextStyle::Button].clone();
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font.clone(), TEXT));
-    let min_w = (galley.size().x + 24.0).max(168.0);
+    let min_w = (galley.size().x + 24.0).max(186.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(min_w, 29.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)

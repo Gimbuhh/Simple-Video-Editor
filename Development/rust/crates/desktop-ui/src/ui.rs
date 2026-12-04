@@ -1878,6 +1878,30 @@ impl EditorApp {
     fn more_options(&mut self, ui: &mut egui::Ui) {
         let menu = theme::ghost_menu_button(ui, "", Some(icons::Icon::More), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
+            let software = ui
+                .add_enabled_ui(!self.busy, |ui| {
+                    theme::menu_toggle(ui, &mut self.software_preview, "Software preview")
+                })
+                .inner
+                .on_hover_text(
+                    "Use CPU-rendered SDR video if native GPU preview has problems.",
+                );
+            self.controls.insert("software-preview", software.rect);
+            if software.changed() {
+                if let Some(tools) = self.tools.clone() {
+                    self.stepping = None;
+                    if self.playback.take().is_some() {
+                        self.playback = Some(Playback::new(
+                            tools,
+                            self.video.handle(),
+                            self.software_preview,
+                            ui.ctx().clone(),
+                        ));
+                    }
+                    self.request_key.clear();
+                }
+                ui.close();
+            }
             let cache = ui
                 .add_enabled_ui(!self.busy && self.tools.is_some(), |ui| {
                     theme::menu_item(ui, "Clear generated cache")
@@ -4375,78 +4399,51 @@ impl EditorApp {
                     .inner_margin(egui::Margin::symmetric(10, 6));
                 let stage = stage_frame.show(ui, |ui| {
                     ui.set_min_size(Vec2::new(ui.available_width(), stage_h - 12.0));
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let software = ui
-                                .add_enabled_ui(!self.busy, |ui| {
-                                    theme::toggle_pill(
-                                        ui,
-                                        &mut self.software_preview,
-                                        "Software preview",
-                                    )
-                                })
-                                .inner
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(
-                                    "Use CPU-rendered SDR video if native preview has problems.",
-                                );
-                            self.controls.insert("software-preview", software.rect);
-                            if software.changed()
-                                && let Some(tools) = self.tools.clone()
-                            {
-                                self.stepping = None;
-                                if self.playback.take().is_some() {
-                                    self.playback = Some(Playback::new(
-                                        tools,
-                                        self.video.handle(),
-                                        self.software_preview,
-                                        ctx.clone(),
-                                    ));
-                                }
-                                self.request_key.clear();
-                            }
-                            let status = self
-                                .playback
-                                .as_ref()
-                                .map(|p| p.status())
-                                .unwrap_or_default();
-                            let (mode, detail) = if status.software {
-                                ("SDR", "SDR software preview")
-                            } else if self.hdr_preview
-                                && status.display.as_ref().is_some_and(|d| d.hdr_active)
-                                && status.gamma.as_deref() == Some("pq")
-                            {
-                                ("HDR", "Windows HDR preview")
-                            } else if self.hdr_preview {
-                                ("SDR", "SDR tone-mapped preview")
-                            } else {
-                                ("SDR", "SDR reference preview")
-                            };
-                            let source_id = if self.library_preview {
-                                self.library_selected
-                            } else {
-                                preview_at(self.timeline(), self.editor.metadata(), self.playhead)
-                                    .map(|(_, id, _)| id)
-                            };
-                            let hdr_source = self
-                                .editor
-                                .metadata()
-                                .sources
-                                .iter()
-                                .find(|source| Some(source.id) == source_id)
-                                .is_some_and(|source| {
-                                    source
-                                        .interpreted(
-                                            self.editor
-                                                .metadata()
-                                                .interpretations
-                                                .get(&source.id)
-                                                .copied()
-                                                .unwrap_or_default(),
-                                        )
-                                        .hdr()
-                                });
-                            if hdr_source || mode == "HDR" {
+                    let status = self
+                        .playback
+                        .as_ref()
+                        .map(|p| p.status())
+                        .unwrap_or_default();
+                    let (mode, detail) = if status.software {
+                        ("SDR", "SDR software preview")
+                    } else if self.hdr_preview
+                        && status.display.as_ref().is_some_and(|d| d.hdr_active)
+                        && status.gamma.as_deref() == Some("pq")
+                    {
+                        ("HDR", "Windows HDR preview")
+                    } else if self.hdr_preview {
+                        ("SDR", "SDR tone-mapped preview")
+                    } else {
+                        ("SDR", "SDR reference preview")
+                    };
+                    let source_id = if self.library_preview {
+                        self.library_selected
+                    } else {
+                        preview_at(self.timeline(), self.editor.metadata(), self.playhead)
+                            .map(|(_, id, _)| id)
+                    };
+                    let hdr_source = self
+                        .editor
+                        .metadata()
+                        .sources
+                        .iter()
+                        .find(|source| Some(source.id) == source_id)
+                        .is_some_and(|source| {
+                            source
+                                .interpreted(
+                                    self.editor
+                                        .metadata()
+                                        .interpretations
+                                        .get(&source.id)
+                                        .copied()
+                                        .unwrap_or_default(),
+                                )
+                                .hdr()
+                        });
+                    let show_hdr_badge = hdr_source || mode == "HDR";
+                    if show_hdr_badge {
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 egui::Frame::new()
                                     .fill(theme::SURFACE_SUBTLE)
                                     .stroke(Stroke::new(
@@ -4469,12 +4466,12 @@ impl EditorApp {
                                         ))
                                         .on_hover_text(detail);
                                     });
-                            }
+                            });
                         });
-                    });
+                    }
                     let available = Vec2::new(
                         ui.available_width(),
-                        (stage_h - 44.0).max(1.0),
+                        (stage_h - if show_hdr_badge { 44.0 } else { 14.0 }).max(1.0),
                     );
                     let (viewport, _) = ui.allocate_exact_size(available, Sense::hover());
                     let output = self.preview_output();

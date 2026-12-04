@@ -1157,8 +1157,7 @@ impl EditorApp {
                                         );
                                     }
                                 }
-                                test.key(egui::Key::Escape, false);
-                                test.checks.push("More options retains cache maintenance without blanking preview; software toggle stays in the preview header".into());
+                                test.checks.push("More options retains software preview and cache maintenance without blanking preview".into());
                                 test.phase = 213;
                             }
                         }
@@ -1181,19 +1180,28 @@ impl EditorApp {
                                     .into(),
                             );
                         }
-                        if !self.controls.contains_key("software-preview")
+                        if self.controls.contains_key("software-preview")
                             || self.controls.contains_key("clear-cache")
                         {
                             return Err(
-                                "Software toggle disappeared or cache menu stayed open".into()
+                                "More options menu stayed open after toggling software preview"
+                                    .into(),
                             );
                         }
-                        test.pointer(self.controls["software-preview"].center(), Some(true));
-                        test.phase = 82;
+                        test.pointer(self.controls["more-options"].center(), Some(true));
+                        test.phase = 150;
                     }
                     213 => {
                         test.pointer(self.controls["software-preview"].center(), Some(true));
                         test.phase = 80;
+                    }
+                    150 => {
+                        test.pointer(self.controls["more-options"].center(), Some(false));
+                        test.phase = 151;
+                    }
+                    151 if self.controls.contains_key("software-preview") => {
+                        test.pointer(self.controls["software-preview"].center(), Some(true));
+                        test.phase = 82;
                     }
                     82 => {
                         test.pointer(self.controls["software-preview"].center(), Some(false));
@@ -1906,13 +1914,6 @@ impl EditorApp {
                             return Err(
                                 "Native child bounds did not match the scaled preview".into()
                             );
-                        }
-                        let software = self.controls["software-preview"];
-                        if software.left() < viewport.left() - 0.1
-                            || software.right() > viewport.right() + 0.1
-                            || software.bottom() > viewport.top() + 0.1
-                        {
-                            return Err("Software preview toggle escaped the preview header".into());
                         }
                         if rect.width() < 1.0
                             || rect.height() < 1.0

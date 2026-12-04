@@ -17,7 +17,7 @@
 
 ### Changed
 
-- A refined studio workspace replaces default control styling with a neutral dark-charcoal palette, slim custom sliders, a compact **Software preview** toggle, a framed transport bar, a clearer playhead cap, and peak-preserving waveform rendering.
+- A refined studio workspace replaces default control styling with an obsidian Studio Craft palette, slim custom sliders, a cleaner preview stage (with **Software preview** tucked into the **…** menu), a floating transport bar, a clearer playhead cap, click-to-rename project titles, and peak-preserving waveform rendering.
 - **Clear generated cache** now removes cached highlight analyses alongside thumbnails and waveforms while leaving recordings, projects, and recovery files untouched.
 - Library and inspector updates avoid redundant per-frame copies and bound waveform peak extraction for smoother interaction on longer recordings.
 - Project files remain compatible with 1.1.0 (schema 2 and schema 3).
