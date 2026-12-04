@@ -1,13 +1,14 @@
 use super::*;
+use crate::verification::{AudioPhase, VerifyPhase};
 impl EditorApp {
     pub(super) fn verify_audio_items(
         &mut self,
         test: &mut crate::verification::Verification,
         ctx: &egui::Context,
     ) -> media_engine::Result<bool> {
-        if test.phase < 223 {
+        let VerifyPhase::Audio(phase) = test.phase else {
             return Ok(false);
-        }
+        };
         let original = test
             .audio_original
             .as_ref()
@@ -15,22 +16,22 @@ impl EditorApp {
         if self.editor.timeline().clips() != original.clips {
             return Err("Independent audio edited the video lane".into());
         }
-        match test.phase {
-            223 => {
+        match phase {
+            AudioPhase::SeparatePress => {
                 test.pointer(
                     self.controls["inspector-separate-audio"].center(),
                     Some(true),
                 );
-                test.phase = 224;
+                test.phase = VerifyPhase::Audio(AudioPhase::SeparateRelease);
             }
-            224 => {
+            AudioPhase::SeparateRelease => {
                 test.pointer(
                     self.controls["inspector-separate-audio"].center(),
                     Some(false),
                 );
-                test.phase = 225;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifySeparatedAndLowerVolumePress);
             }
-            225 => {
+            AudioPhase::VerifySeparatedAndLowerVolumePress => {
                 let item = self
                     .editor
                     .metadata()
@@ -55,14 +56,14 @@ impl EditorApp {
                     Pos2::new(volume.left() + 15.0, volume.center().y),
                     Some(true),
                 );
-                test.phase = 226;
+                test.phase = VerifyPhase::Audio(AudioPhase::LowerVolumeRelease);
             }
-            226 => {
+            AudioPhase::LowerVolumeRelease => {
                 let r = self.controls["audio-volume"];
                 test.pointer(Pos2::new(r.left() + 15.0, r.center().y), Some(false));
-                test.phase = 227;
+                test.phase = VerifyPhase::Audio(AudioPhase::StartIndependentPlayback);
             }
-            227 => {
+            AudioPhase::StartIndependentPlayback => {
                 let item = &self.editor.metadata().audio_items[0];
                 if item.settings.gain_db >= -1.0 {
                     return Err("Audio item volume slider did not lower gain".into());
@@ -71,9 +72,9 @@ impl EditorApp {
                 let start = item.clip.timeline_start;
                 self.seek(start + 0.2);
                 self.playing = true;
-                test.phase = 228;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifyIndependentPlayback);
             }
-            228 => {
+            AudioPhase::VerifyIndependentPlayback => {
                 let status = self
                     .audio_playback
                     .as_ref()
@@ -111,10 +112,10 @@ impl EditorApp {
                     self.playing = false;
                     let position = item.clip.timeline_start + 0.4;
                     self.seek(position);
-                    test.phase = 229;
+                    test.phase = VerifyPhase::Audio(AudioPhase::VerifyPausedAndSaveRoundtrip);
                 }
             }
-            229 => {
+            AudioPhase::VerifyPausedAndSaveRoundtrip => {
                 let item = &self.editor.metadata().audio_items[0];
                 let status = self.audio_playback.as_ref().unwrap().status();
                 if status.ready
@@ -137,10 +138,10 @@ impl EditorApp {
                     }
                     test.keyboard_position = item.clip.timeline_start;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-                    test.phase = 230;
+                    test.phase = VerifyPhase::Audio(AudioPhase::CaptureAudioItemsScreenshot);
                 }
             }
-            230 => {
+            AudioPhase::CaptureAudioItemsScreenshot => {
                 for event in ctx.input(|i| i.events.clone()) {
                     if let egui::Event::Screenshot { image, .. } = event {
                         test.screenshot(&image)?;
@@ -151,19 +152,19 @@ impl EditorApp {
                         let p = self.controls["first-audio-item"].center();
                         test.anchor = Some(p);
                         test.pointer(p, Some(true));
-                        test.phase = 231;
+                        test.phase = VerifyPhase::Audio(AudioPhase::DragMoveStart);
                     }
                 }
             }
-            231 => {
+            AudioPhase::DragMoveStart => {
                 test.pointer(test.anchor.unwrap() + Vec2::new(self.zoom * 0.5, 0.0), None);
-                test.phase = 232;
+                test.phase = VerifyPhase::Audio(AudioPhase::DragMoveHold);
             }
-            232 => {
+            AudioPhase::DragMoveHold => {
                 test.pointer(test.anchor.unwrap() + Vec2::new(self.zoom * 0.5, 0.0), None);
-                test.phase = 233;
+                test.phase = VerifyPhase::Audio(AudioPhase::DragMoveRelease);
             }
-            233 => {
+            AudioPhase::DragMoveRelease => {
                 if ctx.output(|o| o.cursor_icon) != egui::CursorIcon::Default {
                     return Err(
                         "Moving an independent audio item did not retain the normal arrow".into(),
@@ -173,9 +174,9 @@ impl EditorApp {
                     test.anchor.unwrap() + Vec2::new(self.zoom * 0.5, 0.0),
                     Some(false),
                 );
-                test.phase = 234;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifyMovedAndUndo);
             }
-            234 => {
+            AudioPhase::VerifyMovedAndUndo => {
                 if (self.editor.metadata().audio_items[0].clip.timeline_start
                     - test.keyboard_position
                     - 0.5)
@@ -185,9 +186,9 @@ impl EditorApp {
                     return Err("Audio item did not move independently".into());
                 }
                 test.key(egui::Key::Z, true);
-                test.phase = 235;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifyMoveUndoAndTrimPress);
             }
-            235 => {
+            AudioPhase::VerifyMoveUndoAndTrimPress => {
                 let item = &self.editor.metadata().audio_items[0];
                 if (item.clip.timeline_start - test.keyboard_position).abs() > 0.000001 {
                     return Err("Independent move undo failed".into());
@@ -202,17 +203,17 @@ impl EditorApp {
                 let edge = Pos2::new(rect.right() - 2.0, rect.center().y);
                 test.anchor = Some(edge);
                 test.pointer(edge, Some(true));
-                test.phase = 242;
+                test.phase = VerifyPhase::Audio(AudioPhase::TrimDragStart);
             }
-            242 => {
+            AudioPhase::TrimDragStart => {
                 test.pointer(test.anchor.unwrap() - Vec2::new(self.zoom * 0.2, 0.0), None);
-                test.phase = 243;
+                test.phase = VerifyPhase::Audio(AudioPhase::TrimDragHold);
             }
-            243 => {
+            AudioPhase::TrimDragHold => {
                 test.pointer(test.anchor.unwrap() - Vec2::new(self.zoom * 0.2, 0.0), None);
-                test.phase = 244;
+                test.phase = VerifyPhase::Audio(AudioPhase::TrimDragRelease);
             }
-            244 => {
+            AudioPhase::TrimDragRelease => {
                 if ctx.output(|o| o.cursor_icon) != egui::CursorIcon::ResizeHorizontal {
                     return Err("Audio trim lost the resize cursor".into());
                 }
@@ -220,17 +221,17 @@ impl EditorApp {
                     test.anchor.unwrap() - Vec2::new(self.zoom * 0.2, 0.0),
                     Some(false),
                 );
-                test.phase = 245;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifyTrimAndUndo);
             }
-            245 => {
+            AudioPhase::VerifyTrimAndUndo => {
                 let item = &self.editor.metadata().audio_items[0];
                 if (original.clips[0].source_out - item.clip.source_out - 0.2).abs() > 0.04 {
                     return Err("Audio edge did not trim independently".into());
                 }
                 test.key(egui::Key::Z, true);
-                test.phase = 246;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifyTrimUndoAndSetupOffset);
             }
-            246 => {
+            AudioPhase::VerifyTrimUndoAndSetupOffset => {
                 let item = &self.editor.metadata().audio_items[0];
                 if item.clip.source_out.to_bits() != original.clips[0].source_out.to_bits() {
                     return Err("Audio trim undo lost the exact boundary".into());
@@ -254,22 +255,22 @@ impl EditorApp {
                     rate: source.rate,
                 });
                 test.audio_click_project = Some(SavedProject::capture(&self.editor));
-                test.phase = 247;
+                test.phase = VerifyPhase::Audio(AudioPhase::FirstClickPress);
             }
-            247 => {
+            AudioPhase::FirstClickPress => {
                 let rect = self.controls["first-audio-item"];
                 let clip = &self.editor.metadata().audio_items[0].clip;
                 test.keyboard_position = clip.timeline_start + clip.duration() * 0.25;
                 let point = Pos2::new(rect.left() + rect.width() * 0.25, rect.center().y);
                 test.anchor = Some(point);
                 test.pointer(point, Some(true));
-                test.phase = 248;
+                test.phase = VerifyPhase::Audio(AudioPhase::FirstClickRelease);
             }
-            248 => {
+            AudioPhase::FirstClickRelease => {
                 test.pointer(test.anchor.unwrap(), Some(false));
-                test.phase = 249;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifyFirstClickAndSecondPress);
             }
-            249 => {
+            AudioPhase::VerifyFirstClickAndSecondPress => {
                 if (self.playhead - test.keyboard_position).abs() > 0.001
                     || self.playing
                     || SavedProject::capture(&self.editor)
@@ -285,13 +286,13 @@ impl EditorApp {
                 let point = Pos2::new(rect.left() + rect.width() * 0.75, rect.center().y);
                 test.anchor = Some(point);
                 test.pointer(point, Some(true));
-                test.phase = 250;
+                test.phase = VerifyPhase::Audio(AudioPhase::SecondClickRelease);
             }
-            250 => {
+            AudioPhase::SecondClickRelease => {
                 test.pointer(test.anchor.unwrap(), Some(false));
-                test.phase = 251;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifySecondClickAndSplit);
             }
-            251 => {
+            AudioPhase::VerifySecondClickAndSplit => {
                 if (self.playhead - test.keyboard_position).abs() > 0.001
                     || self.playing
                     || SavedProject::capture(&self.editor)
@@ -307,9 +308,9 @@ impl EditorApp {
                 let start = self.editor.metadata().audio_items[0].clip.timeline_start;
                 self.seek(start + 0.6);
                 test.key(egui::Key::B, true);
-                test.phase = 236;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifySplitAndRaiseVolumePress);
             }
-            236 => {
+            AudioPhase::VerifySplitAndRaiseVolumePress => {
                 if self.editor.metadata().audio_items.len() != 2 {
                     return Err("Split did not target selected audio only".into());
                 }
@@ -318,17 +319,17 @@ impl EditorApp {
                     Pos2::new(volume.right() - 10.0, volume.center().y),
                     Some(true),
                 );
-                test.phase = 237;
+                test.phase = VerifyPhase::Audio(AudioPhase::RaiseVolumeRelease);
             }
-            237 => {
+            AudioPhase::RaiseVolumeRelease => {
                 let volume = self.controls["audio-volume"];
                 test.pointer(
                     Pos2::new(volume.right() - 10.0, volume.center().y),
                     Some(false),
                 );
-                test.phase = 238;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifyRaisedVolumeAndSelectFirstPress);
             }
-            238 => {
+            AudioPhase::VerifyRaisedVolumeAndSelectFirstPress => {
                 let items = &self.editor.metadata().audio_items;
                 if items[0].settings.gain_db != test.audio_gain || items[1].settings.gain_db <= 0.0
                 {
@@ -337,17 +338,17 @@ impl EditorApp {
                     );
                 }
                 test.pointer(self.controls["first-audio-item"].center(), Some(true));
-                test.phase = 239;
+                test.phase = VerifyPhase::Audio(AudioPhase::SelectFirstRelease);
             }
-            239 => {
+            AudioPhase::SelectFirstRelease => {
                 test.pointer(self.controls["first-audio-item"].center(), Some(false));
-                test.phase = 240;
+                test.phase = VerifyPhase::Audio(AudioPhase::DeleteFirstPress);
             }
-            240 => {
+            AudioPhase::DeleteFirstPress => {
                 test.key(egui::Key::Delete, false);
-                test.phase = 241;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifyDeleteAndSetupLink);
             }
-            241 => {
+            AudioPhase::VerifyDeleteAndSetupLink => {
                 if self.editor.metadata().audio_items.len() != 1 {
                     return Err("Delete did not target selected audio only".into());
                 }
@@ -357,20 +358,20 @@ impl EditorApp {
                 self.selected = Some(original.clips[0].id);
                 self.separate_selected_audio();
                 self.editor.metadata_mut().audio_items[0].settings.gain_db = test.audio_gain;
-                test.phase = 252;
+                test.phase = VerifyPhase::Audio(AudioPhase::LinkAudioPress);
             }
-            252 => {
+            AudioPhase::LinkAudioPress => {
                 let Some(button) = self.controls.get("link-audio") else {
                     return Ok(true);
                 };
                 test.pointer(button.center(), Some(true));
-                test.phase = 253;
+                test.phase = VerifyPhase::Audio(AudioPhase::LinkAudioRelease);
             }
-            253 => {
+            AudioPhase::LinkAudioRelease => {
                 test.pointer(self.controls["link-audio"].center(), Some(false));
-                test.phase = 254;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifyLinkAndSetupAudioTail);
             }
-            254 => {
+            AudioPhase::VerifyLinkAndSetupAudioTail => {
                 let video = original.clips[0].id;
                 let settings = &self.editor.metadata().adjustments[&video];
                 if !self.editor.metadata().audio_items.is_empty()
@@ -421,9 +422,9 @@ impl EditorApp {
                 self.begin_scrub(2);
                 self.seek(test.keyboard_position);
                 self.end_scrub(Some(false));
-                test.phase = 255;
+                test.phase = VerifyPhase::Audio(AudioPhase::VerifyAudioTail);
             }
-            255 => {
+            AudioPhase::VerifyAudioTail => {
                 if self.settling.is_some() {
                     return Ok(true);
                 }
@@ -491,13 +492,12 @@ impl EditorApp {
                         self.sync_selection();
                         self.update_dirty();
                         self.request_key.clear();
-                        test.phase = 60;
+                        test.phase = VerifyPhase::LayoutScaleApply;
                         return Ok(true);
                     }
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
-            _ => return Ok(false),
         }
         Ok(true)
     }
