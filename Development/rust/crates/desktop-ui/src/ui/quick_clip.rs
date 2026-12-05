@@ -598,6 +598,14 @@ impl EditorApp {
                             }
                         });
                     });
+                    theme::hairline(ui);
+                    ui.label(
+                        egui::RichText::new(
+                            "Tip: Keep the app in a fixed folder (e.g. Simple Video Editor) and extract updates there so your shortcut keeps working across versions.",
+                        )
+                        .size(11.4)
+                        .color(theme::MUTED),
+                    );
                 });
 
             if let Some((status, is_error)) = &self.quick_clip.status {

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const DEFAULT_WATCH_TIMEOUT_SECS: u64 = 15;
+const DEFAULT_WATCH_TIMEOUT_SECS: u64 = 45;
 const RECENT_CLIP_WINDOW: Duration = Duration::from_secs(4);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(300);
 const MAX_WATCH_DEPTH: usize = 4;
@@ -110,7 +110,7 @@ pub fn parse_options(arguments: impl IntoIterator<Item = OsString>) -> LaunchOpt
                     if let Some(secs) = args.next()
                         && let Ok(parsed) = secs.to_string_lossy().parse::<u64>()
                     {
-                        options.watch_timeout_secs = parsed.clamp(1, 120);
+                        options.watch_timeout_secs = parsed.clamp(1, 300);
                     }
                     continue;
                 }

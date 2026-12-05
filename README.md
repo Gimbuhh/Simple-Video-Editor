@@ -10,7 +10,7 @@ Projects saved by 1.1 and 1.2 cannot be opened in 1.0.x. Keep original project f
 
 ## Run
 
-Extract the complete portable ZIP and open **Simple Video Editor.exe**. Keep **bin** and **docs** beside it. The Rust app needs no installer, account, .NET runtime, or separately installed FFmpeg.
+Extract the complete portable ZIP into a fixed folder (such as `Simple Video Editor`) and open **Simple Video Editor.exe**. Extracting future updates into that same folder keeps shortcuts and Stream Deck actions working across versions. Keep **bin** and **docs** beside it. The Rust app needs no installer, account, .NET runtime, or separately installed FFmpeg.
 
 [Windows releases](https://github.com/Gimbuhh/simple-video-editor/releases) require access to this private repository. To build from source, use the commands below.
 

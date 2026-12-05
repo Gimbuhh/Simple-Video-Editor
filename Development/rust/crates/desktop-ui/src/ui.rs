@@ -1748,7 +1748,9 @@ impl eframe::App for EditorApp {
             self.playback(ctx);
         }
         self.quick_clip_modal(ctx);
-        // Subtle fade-up toast pill anchored near the bottom of the preview stage.
+        // Subtle fade-up toast pill anchored near the bottom center of the workspace
+        // (pure egui surface, away from the native video child window so rounded
+        // corners and soft drop shadows blend cleanly without GDI cutout boxes).
         if let Some((text, created)) = self.toast.clone() {
             let age = created.elapsed().as_secs_f32();
             let total = 2.8_f32;
@@ -1762,57 +1764,56 @@ impl eframe::App for EditorApp {
                 } else {
                     1.0
                 };
-                if let Some(preview_rect) = self.controls.get("preview").copied() {
-                    let lift = (1.0 - alpha) * 6.0;
-                    egui::Area::new(egui::Id::new("studio-toast"))
-                        .order(egui::Order::Foreground)
-                        .interactable(false)
-                        .pivot(Align2::CENTER_BOTTOM)
-                        .fixed_pos(Pos2::new(
-                            preview_rect.center().x,
-                            preview_rect.bottom() - 14.0 + lift,
-                        ))
-                        .show(ctx, |ui| {
-                            egui::Frame::new()
-                                .fill(Color32::from_rgba_unmultiplied(
-                                    18,
-                                    21,
-                                    28,
-                                    (238.0 * alpha) as u8,
-                                ))
-                                .stroke(Stroke::new(
-                                    1.0,
-                                    theme::SUGGEST.gamma_multiply(0.55 * alpha),
-                                ))
-                                .corner_radius(egui::CornerRadius::same(16))
-                                .inner_margin(egui::Margin::symmetric(12, 6))
-                                .shadow(egui::Shadow {
-                                    offset: [0, 6],
-                                    blur: 18,
-                                    spread: 0,
-                                    color: Color32::from_black_alpha((120.0 * alpha) as u8),
-                                })
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        let (r, _) = ui
-                                            .allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                                        icons::paint(
-                                            ui.painter(),
-                                            r.center(),
-                                            12.0,
-                                            icons::Icon::Sparkle,
-                                            theme::SUGGEST.gamma_multiply(alpha),
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(&text)
-                                                .size(12.2)
-                                                .color(theme::TEXT.gamma_multiply(alpha)),
-                                        );
-                                    });
+                let viewport = ctx.content_rect();
+                let lift = (1.0 - alpha) * 6.0;
+                egui::Area::new(egui::Id::new("studio-toast"))
+                    .order(egui::Order::Foreground)
+                    .interactable(false)
+                    .pivot(Align2::CENTER_BOTTOM)
+                    .fixed_pos(Pos2::new(
+                        viewport.center().x,
+                        viewport.bottom() - 20.0 + lift,
+                    ))
+                    .show(ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(
+                                18,
+                                21,
+                                28,
+                                (238.0 * alpha) as u8,
+                            ))
+                            .stroke(Stroke::new(
+                                1.0,
+                                theme::SUGGEST.gamma_multiply(0.55 * alpha),
+                            ))
+                            .corner_radius(egui::CornerRadius::same(16))
+                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .shadow(egui::Shadow {
+                                offset: [0, 6],
+                                blur: 18,
+                                spread: 0,
+                                color: Color32::from_black_alpha((120.0 * alpha) as u8),
+                            })
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (r, _) =
+                                        ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                    icons::paint(
+                                        ui.painter(),
+                                        r.center(),
+                                        12.0,
+                                        icons::Icon::Sparkle,
+                                        theme::SUGGEST.gamma_multiply(alpha),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&text)
+                                            .size(12.2)
+                                            .color(theme::TEXT.gamma_multiply(alpha)),
+                                    );
                                 });
-                        });
-                }
+                            });
+                    });
                 ctx.request_repaint_after(Duration::from_millis(
                     if age < 0.22 || age > total - 0.36 {
                         16
