@@ -216,7 +216,10 @@ impl EditorApp {
                         && status.presentation_key.as_ref() == Some(&expected_key)
                         && status.error.is_none()
                         && self.startup_recovery.is_none();
-                    let visible = visible && self.relink.is_none() && !self.quick_clip.open;
+                    let visible = visible
+                        && self.relink.is_none()
+                        && !self.quick_clip.open
+                        && !self.batch_export.open;
                     let scale = ctx.pixels_per_point();
                     self.video.layout(
                         (rect.left() * scale).round() as i32,

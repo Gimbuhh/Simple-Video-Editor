@@ -769,6 +769,20 @@ impl EditorApp {
                                             self.request_highlight(clip.id, false, false);
                                             ui.close();
                                         }
+                                        if ui
+                                            .add_enabled(
+                                                !self.busy && self.tools.is_some(),
+                                                egui::Button::new("Export this clip…"),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text(
+                                                "Export just this timeline clip as a standalone MP4",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.export_single_clip(clip.id);
+                                            ui.close();
+                                        }
                                         ui.separator();
                                         if !separated
                                             && source.as_ref().is_some_and(|s| !s.audio.is_empty())

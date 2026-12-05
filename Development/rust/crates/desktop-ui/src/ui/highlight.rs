@@ -9,16 +9,100 @@ pub(super) struct PendingHighlight {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct HighlightRange {
+    pub orig_start: f64,
+    pub orig_end: f64,
+    pub start: f64,
+    pub end: f64,
+}
+
+impl HighlightRange {
+    pub fn is_adjusted(&self) -> bool {
+        (self.start - self.orig_start).abs() > 1e-3 || (self.end - self.orig_end).abs() > 1e-3
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct ActiveHighlight {
     pub clip_id: ClipId,
     pub source_id: SourceId,
     pub clip_in: f64,
     pub clip_out: f64,
-    pub orig_start: f64,
-    pub orig_end: f64,
-    pub start: f64,
-    pub end: f64,
+    pub items: Vec<HighlightRange>,
+    pub selected: usize,
     pub drag: Option<u8>, // 1 = start boundary, 2 = end boundary
+}
+
+impl ActiveHighlight {
+    pub fn from_report(
+        clip_id: ClipId,
+        source_id: SourceId,
+        clip_in: f64,
+        clip_out: f64,
+        report: &media_engine::HighlightReport,
+    ) -> Option<Self> {
+        let mut raw = if report.suggestions.is_empty() {
+            report.suggestion.clone().into_iter().collect::<Vec<_>>()
+        } else {
+            report.suggestions.clone()
+        };
+        if raw.is_empty() {
+            return None;
+        }
+        raw.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut items = Vec::with_capacity(raw.len());
+        let mut selected = 0_usize;
+        let primary = report.suggestion.as_ref();
+        for s in raw {
+            let start = s.start.clamp(clip_in, clip_out);
+            let end = s.end.clamp(start, clip_out);
+            if end - start <= 1e-3 {
+                continue;
+            }
+            if let Some(p) = primary
+                && (p.start - s.start).abs() < 1e-3
+                && (p.end - s.end).abs() < 1e-3
+            {
+                selected = items.len();
+            }
+            items.push(HighlightRange {
+                orig_start: start,
+                orig_end: end,
+                start,
+                end,
+            });
+        }
+        if items.is_empty() {
+            return None;
+        }
+        selected = selected.min(items.len() - 1);
+        Some(Self {
+            clip_id,
+            source_id,
+            clip_in,
+            clip_out,
+            items,
+            selected,
+            drag: None,
+        })
+    }
+
+    pub fn current(&self) -> &HighlightRange {
+        &self.items[self.selected.min(self.items.len() - 1)]
+    }
+
+    pub fn current_mut(&mut self) -> &mut HighlightRange {
+        let idx = self.selected.min(self.items.len() - 1);
+        &mut self.items[idx]
+    }
+
+    pub fn start(&self) -> f64 {
+        self.current().start
+    }
+
+    pub fn end(&self) -> f64 {
+        self.current().end
+    }
 }
 
 #[derive(Default)]
@@ -176,20 +260,14 @@ impl EditorApp {
 
         match result {
             Ok(report) => {
-                if let Some(suggestion) = report.suggestion {
-                    let start = suggestion.start.clamp(clip_in, clip_out);
-                    let end = suggestion.end.clamp(start, clip_out);
-                    self.highlight.active = Some(ActiveHighlight {
-                        clip_id,
-                        source_id,
-                        clip_in,
-                        clip_out,
-                        orig_start: start,
-                        orig_end: end,
-                        start,
-                        end,
-                        drag: None,
-                    });
+                if let Some(active) =
+                    ActiveHighlight::from_report(clip_id, source_id, clip_in, clip_out, &report)
+                {
+                    let start = active.start();
+                    let end = active.end();
+                    let count = active.items.len();
+                    let selected_num = active.selected + 1;
+                    self.highlight.active = Some(active);
                     self.selected_audio = None;
                     self.selected = Some(clip_id);
                     self.library_preview = false;
@@ -213,12 +291,17 @@ impl EditorApp {
                             }
                         }
                         let dur = (end - start).max(0.0);
-                        self.show_toast(format!(
-                            "Highlight ready: {} – {} ({:.1}s) · Space to preview",
-                            time(start),
-                            time(end),
-                            dur
-                        ));
+                        if count > 1 {
+                            self.show_toast(format!(
+                                "{count} highlights found · showing #{selected_num} ({dur:.1}s) · Space to preview"
+                            ));
+                        } else {
+                            self.show_toast(format!(
+                                "Highlight ready: {} – {} ({dur:.1}s) · Space to preview",
+                                time(start),
+                                time(end),
+                            ));
+                        }
                     }
                 } else {
                     self.message = "No clear highlight found".into();
@@ -230,6 +313,34 @@ impl EditorApp {
                     self.message = format!("Highlight analysis failed: {err}");
                 }
             }
+        }
+    }
+
+    pub(super) fn select_highlight_index(&mut self, index: usize) {
+        let Some(active) = self.highlight.active.as_mut() else {
+            return;
+        };
+        if index >= active.items.len() {
+            return;
+        }
+        active.selected = index;
+        active.drag = None;
+        let clip_id = active.clip_id;
+        let start = active.start();
+        self.highlight.preview_end = None;
+        self.playing = false;
+        self.library_preview = false;
+        self.selected_audio = None;
+        self.selected = Some(clip_id);
+        if let Some(clip) = self
+            .editor
+            .timeline()
+            .clips()
+            .iter()
+            .find(|c| c.id == clip_id)
+        {
+            let tl_start = clip.timeline_start + (start - clip.source_in).max(0.0);
+            self.seek(tl_start);
         }
     }
 
@@ -272,8 +383,8 @@ impl EditorApp {
         else {
             return;
         };
-        let tl_start = clip.timeline_start + (active.start - clip.source_in).max(0.0);
-        let tl_end = clip.timeline_start + (active.end - clip.source_in).max(0.0);
+        let tl_start = clip.timeline_start + (active.start() - clip.source_in).max(0.0);
+        let tl_end = clip.timeline_start + (active.end() - clip.source_in).max(0.0);
         self.library_preview = false;
         self.selected_audio = None;
         self.selected = Some(clip.id);
@@ -308,10 +419,12 @@ impl EditorApp {
         else {
             return;
         };
+        let start = active.start();
+        let end = active.end();
         self.apply(Command::TrimAnchored {
             clip: clip.id,
-            start: active.start,
-            end: active.end,
+            start,
+            end,
             source_duration: source.duration,
             rate: source.rate,
         });
@@ -330,11 +443,158 @@ impl EditorApp {
                 self.seek(updated.timeline_start);
             }
         }
-        let trimmed_dur = (active.end - active.start).max(0.0);
+        let trimmed_dur = (end - start).max(0.0);
         self.message.clear();
         self.show_toast(format!(
             "Trimmed to highlight ({trimmed_dur:.1}s) · Ctrl+Z to undo"
         ));
+    }
+
+    pub(super) fn accept_all_highlights(&mut self) {
+        let Some(active) = self.highlight.active.take() else {
+            return;
+        };
+        self.highlight.preview_end = None;
+        if active.items.len() <= 1 {
+            self.highlight.active = Some(active);
+            self.accept_highlight();
+            return;
+        }
+        let Some(clip) = self
+            .editor
+            .timeline()
+            .clips()
+            .iter()
+            .find(|c| c.id == active.clip_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(source) = self
+            .editor
+            .metadata()
+            .sources
+            .iter()
+            .find(|s| s.id == clip.source)
+            .cloned()
+        else {
+            return;
+        };
+        let frame_step = source.rate.frame_seconds().max(1.0 / 240.0);
+        let mut ranges: Vec<(f64, f64)> = active
+            .items
+            .iter()
+            .map(|item| {
+                let s = item.start.clamp(clip.source_in, clip.source_out);
+                let e = item.end.clamp(s, clip.source_out);
+                (s, e)
+            })
+            .filter(|(s, e)| *e - *s >= frame_step)
+            .collect();
+        ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if ranges.len() <= 1 {
+            self.highlight.active = Some(active);
+            self.accept_highlight();
+            return;
+        }
+
+        let mut next_id = self
+            .editor
+            .timeline()
+            .clips()
+            .iter()
+            .map(|c| c.id.0)
+            .chain(
+                self.editor
+                    .metadata()
+                    .audio_items
+                    .iter()
+                    .map(|a| a.clip.id.0),
+            )
+            .max()
+            .unwrap_or(0)
+            + 1;
+
+        let inherited = self.editor.metadata().adjustments.get(&clip.id).cloned();
+        let mut new_metadata = self.editor.metadata().clone();
+        new_metadata.view = self.current_view();
+
+        let mut new_clips = Vec::with_capacity(self.editor.timeline().clips().len() + ranges.len());
+        let mut created_ids = Vec::with_capacity(ranges.len());
+        for existing in self.editor.timeline().clips() {
+            if existing.id != clip.id {
+                new_clips.push(existing.clone());
+                continue;
+            }
+            let mut cursor = clip.timeline_start;
+            for (idx, &(s, e)) in ranges.iter().enumerate() {
+                let id = if idx == 0 {
+                    clip.id
+                } else {
+                    let allocated = ClipId(next_id);
+                    next_id += 1;
+                    allocated
+                };
+                if let Some(adj) = &inherited {
+                    let mut copy = adj.clone();
+                    let dur = (e - s).max(0.0);
+                    copy.fade_in = copy.fade_in.min(dur);
+                    copy.fade_out = copy.fade_out.min(dur);
+                    new_metadata.adjustments.insert(id, copy);
+                }
+                new_clips.push(Clip {
+                    id,
+                    source: clip.source,
+                    source_in: s,
+                    source_out: e,
+                    timeline_start: cursor,
+                });
+                created_ids.push(id);
+                cursor += (e - s).max(0.0);
+            }
+        }
+        let keep_count = created_ids.len();
+        let result = self.editor.apply_checked(
+            Command::Replace { clips: new_clips },
+            new_metadata,
+            |timeline, metadata| {
+                let active_ids: std::collections::BTreeSet<_> =
+                    timeline.clips().iter().map(|c| c.id).collect();
+                metadata.adjustments.retain(|id, _| active_ids.contains(id));
+                SavedProject {
+                    version: metadata.schema_version(),
+                    application_version: env!("CARGO_PKG_VERSION").into(),
+                    clips: timeline.clips().to_vec(),
+                    metadata: metadata.clone(),
+                }
+                .validate()
+                .map_err(|_| {
+                    editor_core::EditError(
+                        "Keeping highlights produced invalid clip or metadata settings",
+                    )
+                })
+            },
+        );
+        match result {
+            Ok(()) => {
+                self.playing = false;
+                self.selected_audio = None;
+                self.selected = created_ids.first().copied();
+                self.library_preview = false;
+                self.fit_timeline = true;
+                self.sync_selection();
+                self.update_dirty();
+                self.request_key.clear();
+                self.seek(clip.timeline_start);
+                self.message.clear();
+                self.show_toast(format!(
+                    "Kept {keep_count} highlight clips · Ctrl+Z to undo"
+                ));
+            }
+            Err(err) => {
+                self.fail(format!("Could not keep highlights: {err}"));
+            }
+        }
     }
 
     pub(super) fn dismiss_highlight(&mut self) {
@@ -344,6 +604,10 @@ impl EditorApp {
     pub(super) fn highlight_toolbar_controls(&mut self, ui: &mut egui::Ui) {
         self.controls.remove("suggest-highlight");
         self.controls.remove("highlight-cancel");
+        self.controls.remove("highlight-preview");
+        self.controls.remove("highlight-accept");
+        self.controls.remove("highlight-keep-all");
+        self.controls.remove("highlight-dismiss");
 
         if self.highlight.pending.is_some() {
             ui.add_space(4.0);
@@ -357,7 +621,7 @@ impl EditorApp {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.spinner();
                         ui.label(
-                            egui::RichText::new("Finding highlight…")
+                            egui::RichText::new("Finding highlights…")
                                 .size(12.2)
                                 .color(theme::SUGGEST_TEXT),
                         );
@@ -379,6 +643,198 @@ impl EditorApp {
             return;
         }
 
+        if let Some(active) = self.highlight.active.clone() {
+            let cur = active.current();
+            let count = active.items.len();
+            let selected = active.selected;
+            let adjusted = cur.is_adjusted();
+            let dur = (cur.end - cur.start).max(0.0);
+            let dur_text = if adjusted {
+                format!("{dur:.1}s · Adjusted")
+            } else {
+                format!("{dur:.1}s")
+            };
+            let range_text = format!("{} – {}", time(cur.start), time(cur.end));
+            let orig_range_text = format!("{} – {}", time(cur.orig_start), time(cur.orig_end));
+            let dur_tip = if adjusted {
+                format!("Adjusted: {range_text} (suggested: {orig_range_text})")
+            } else {
+                format!("{range_text} — drag the gold handles on the clip to adjust")
+            };
+            let border = if adjusted {
+                theme::ACCENT.gamma_multiply(0.65)
+            } else {
+                theme::SUGGEST.gamma_multiply(0.60)
+            };
+            let fill = if adjusted {
+                theme::SELECTED
+            } else {
+                theme::SUGGEST_SURFACE
+            };
+            let dur_color = if adjusted {
+                theme::ACCENT_SOFT
+            } else {
+                theme::SUGGEST_TEXT
+            };
+
+            let mut do_prev = false;
+            let mut do_next = false;
+            let mut do_preview = false;
+            let mut do_accept = false;
+            let mut do_keep_all = false;
+            let mut do_dismiss = false;
+
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(fill)
+                .stroke(Stroke::new(1.0, border))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (spark_r, _) =
+                            ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                        icons::paint(
+                            ui.painter(),
+                            spark_r.center(),
+                            11.5,
+                            icons::Icon::Sparkle,
+                            theme::SUGGEST,
+                        );
+                        ui.label(
+                            egui::RichText::new(dur_text)
+                                .font(FontId::monospace(11.8))
+                                .color(dur_color),
+                        )
+                        .on_hover_text(dur_tip);
+
+                        if count > 1 {
+                            if theme::studio_button(
+                                ui,
+                                theme::ButtonTone::Ghost,
+                                None,
+                                None,
+                                "‹",
+                                Vec2::new(20.0, 21.0),
+                                21.0,
+                            )
+                            .on_hover_text("Previous highlight")
+                            .clicked()
+                            {
+                                do_prev = true;
+                            }
+                            ui.label(
+                                egui::RichText::new(format!("{}/{count}", selected + 1))
+                                    .font(FontId::monospace(11.2))
+                                    .color(theme::SECONDARY),
+                            )
+                            .on_hover_text("Click any highlighted range on the clip to switch");
+                            if theme::studio_button(
+                                ui,
+                                theme::ButtonTone::Ghost,
+                                None,
+                                None,
+                                "›",
+                                Vec2::new(20.0, 21.0),
+                                21.0,
+                            )
+                            .on_hover_text("Next highlight")
+                            .clicked()
+                            {
+                                do_next = true;
+                            }
+                        }
+
+                        let preview = theme::studio_button(
+                            ui,
+                            theme::ButtonTone::Soft,
+                            None,
+                            None,
+                            "Preview",
+                            Vec2::new(58.0, 21.0),
+                            21.0,
+                        )
+                        .on_hover_text(format!("Play selected highlight ({range_text})"));
+                        self.controls.insert("highlight-preview", preview.rect);
+                        if preview.clicked() {
+                            do_preview = true;
+                        }
+
+                        let (accept_tone, accept_label) = if adjusted {
+                            (theme::ButtonTone::Primary, "Apply")
+                        } else {
+                            (theme::ButtonTone::AmberSolid, "Accept")
+                        };
+                        let accept = theme::studio_button(
+                            ui,
+                            accept_tone,
+                            None,
+                            None,
+                            accept_label,
+                            Vec2::new(56.0, 21.0),
+                            21.0,
+                        )
+                        .on_hover_text("Trim to this highlight (undoable with Ctrl+Z)");
+                        self.controls.insert("highlight-accept", accept.rect);
+                        if accept.clicked() {
+                            do_accept = true;
+                        }
+
+                        if count > 1 {
+                            let keep_all = theme::studio_button(
+                                ui,
+                                theme::ButtonTone::Soft,
+                                None,
+                                None,
+                                &format!("Keep all ({count})"),
+                                Vec2::new(82.0, 21.0),
+                                21.0,
+                            )
+                            .on_hover_text(format!(
+                                "Split into {count} separate timeline clips so you can export each one individually (undoable with Ctrl+Z)"
+                            ));
+                            self.controls.insert("highlight-keep-all", keep_all.rect);
+                            if keep_all.clicked() {
+                                do_keep_all = true;
+                            }
+                        }
+
+                        let dismiss = theme::icon_button(
+                            ui,
+                            icons::Icon::Close,
+                            "Dismiss suggestions (Esc)",
+                            theme::ButtonTone::Ghost,
+                            21.0,
+                        );
+                        self.controls.insert("highlight-dismiss", dismiss.rect);
+                        if dismiss.clicked() {
+                            do_dismiss = true;
+                        }
+                    });
+                });
+
+            if do_prev {
+                let next = if selected == 0 {
+                    count - 1
+                } else {
+                    selected - 1
+                };
+                self.select_highlight_index(next);
+            } else if do_next {
+                self.select_highlight_index((selected + 1) % count);
+            } else if do_preview {
+                self.preview_highlight();
+            } else if do_accept {
+                self.accept_highlight();
+            } else if do_keep_all {
+                self.accept_all_highlights();
+            } else if do_dismiss {
+                self.dismiss_highlight();
+            }
+            return;
+        }
+
         if !self.timeline().clips().is_empty() {
             ui.add_space(4.0);
             let enabled = self.can_suggest_highlight();
@@ -395,9 +851,9 @@ impl EditorApp {
                     )
                 })
                 .inner
-                .on_hover_text("Analyze the selected section and propose trim boundaries")
+                .on_hover_text("Analyze the selected section and propose highlight trim boundaries")
                 .on_disabled_hover_text(
-                    "Select a video section of at least 15 seconds to suggest a highlight",
+                    "Select a video section of at least 15 seconds to suggest highlights",
                 );
             self.controls.insert("suggest-highlight", suggest.rect);
             if suggest.clicked()
@@ -464,16 +920,17 @@ impl EditorApp {
         let reveal_t =
             ui.ctx()
                 .animate_bool_with_time(ui.id().with(("hl-reveal", clip.id.0)), true, 0.22);
-        let prop_left = (video.left() + (active.start - clip.source_in) as f32 * zoom)
+        let cur = active.current();
+        let prop_left = (video.left() + (cur.start - clip.source_in) as f32 * zoom)
             .clamp(video.left(), video.right());
-        let prop_right = (video.left() + (active.end - clip.source_in) as f32 * zoom)
+        let prop_right = (video.left() + (cur.end - clip.source_in) as f32 * zoom)
             .clamp(prop_left + 2.0, video.right());
-        let orig_left = (video.left() + (active.orig_start - clip.source_in) as f32 * zoom)
+        let orig_left = (video.left() + (cur.orig_start - clip.source_in) as f32 * zoom)
             .clamp(video.left(), video.right());
-        let orig_right = (video.left() + (active.orig_end - clip.source_in) as f32 * zoom)
+        let orig_right = (video.left() + (cur.orig_end - clip.source_in) as f32 * zoom)
             .clamp(orig_left + 2.0, video.right());
-        let start_adjusted = (active.start - active.orig_start).abs() > 1e-3;
-        let end_adjusted = (active.end - active.orig_end).abs() > 1e-3;
+        let start_adjusted = (cur.start - cur.orig_start).abs() > 1e-3;
+        let end_adjusted = (cur.end - cur.orig_end).abs() > 1e-3;
         let any_adjusted = start_adjusted || end_adjusted;
 
         const CLIP_RADIUS: u8 = 7;
@@ -505,7 +962,82 @@ impl EditorApp {
             );
         }
 
-        // Paint the kept selection:
+        // Paint non-selected highlight suggestions as clickable amber regions
+        // so all detected moments are immediately visible on the timeline.
+        let mut handled_pointer = false;
+        let mut switch_to: Option<usize> = None;
+        for (idx, item) in active.items.iter().enumerate() {
+            if idx == active.selected {
+                continue;
+            }
+            let s_left = (video.left() + (item.start - clip.source_in) as f32 * zoom)
+                .clamp(video.left(), video.right());
+            let s_right = (video.left() + (item.end - clip.source_in) as f32 * zoom)
+                .clamp(s_left + 6.0, video.right());
+            let s_rect = Rect::from_min_max(
+                Pos2::new(s_left, linked.top()),
+                Pos2::new(s_right, linked.bottom()),
+            );
+            let resp = ui
+                .interact(
+                    s_rect.intersect(visible),
+                    ui.id().with(("hl-alt", clip.id.0, idx)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!(
+                    "Highlight #{} ({} – {}, {:.1}s) — click to select",
+                    idx + 1,
+                    time(item.start),
+                    time(item.end),
+                    (item.end - item.start).max(0.0),
+                ));
+            let hover_alpha = if resp.hovered() { 0.24 } else { 0.14 };
+            let stroke_alpha = if resp.hovered() { 0.90 } else { 0.58 };
+            let alt_color = if item.is_adjusted() {
+                theme::ACCENT
+            } else {
+                theme::SUGGEST
+            };
+            cp.rect_filled(
+                s_rect,
+                egui::CornerRadius::same(CLIP_RADIUS),
+                alt_color.gamma_multiply(hover_alpha * reveal_t),
+            );
+            cp.rect_stroke(
+                s_rect,
+                egui::CornerRadius::same(CLIP_RADIUS),
+                Stroke::new(1.5, alt_color.gamma_multiply(stroke_alpha * reveal_t)),
+                egui::StrokeKind::Inside,
+            );
+            if s_rect.width() >= 28.0 {
+                let badge_rect = Rect::from_min_size(
+                    Pos2::new(s_rect.left() + 5.0, s_rect.top() + 5.0),
+                    Vec2::new(22.0, 16.0),
+                );
+                cp.rect_filled(
+                    badge_rect,
+                    4.0,
+                    Color32::from_rgba_unmultiplied(17, 19, 25, 220),
+                );
+                cp.text(
+                    badge_rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("#{}", idx + 1),
+                    FontId::monospace(10.0),
+                    alt_color,
+                );
+            }
+            if resp.hovered() {
+                handled_pointer = true;
+            }
+            if resp.clicked() {
+                switch_to = Some(idx);
+                handled_pointer = true;
+            }
+        }
+
+        // Paint the active kept selection:
         // - The original suggested core stays warm amber so it's always clear
         //   which portion was auto-suggested.
         // - Any manually extended portion outside [orig_start, orig_end] is
@@ -599,8 +1131,25 @@ impl EditorApp {
             Stroke::new(2.5, frame_color.gamma_multiply(reveal_t)),
             egui::StrokeKind::Inside,
         );
+        if active.items.len() > 1 && kept.width() >= 42.0 {
+            let badge_rect = Rect::from_min_size(
+                Pos2::new(kept.left() + 12.0, kept.top() + 5.0),
+                Vec2::new(22.0, 16.0),
+            );
+            cp.rect_filled(
+                badge_rect,
+                4.0,
+                Color32::from_rgba_unmultiplied(17, 19, 25, 232),
+            );
+            cp.text(
+                badge_rect.center(),
+                Align2::CENTER_CENTER,
+                format!("#{}", active.selected + 1),
+                FontId::monospace(10.0),
+                frame_color,
+            );
+        }
 
-        let mut handled_pointer = false;
         let frame_step = source
             .map(|s| s.rate.frame_seconds())
             .unwrap_or(1.0 / 30.0)
@@ -658,17 +1207,18 @@ impl EditorApp {
             {
                 let raw_source = clip.source_in + f64::from((pointer.x - video.left()) / zoom);
                 let snapped = (raw_source / frame_step).round() * frame_step;
+                let item = state.current_mut();
                 if edge == 1 {
-                    state.start =
-                        snapped.clamp(clip.source_in, (state.end - frame_step).max(clip.source_in));
-                    let tl = clip.timeline_start + (state.start - clip.source_in);
+                    item.start =
+                        snapped.clamp(clip.source_in, (item.end - frame_step).max(clip.source_in));
+                    let tl = clip.timeline_start + (item.start - clip.source_in);
                     self.seek(tl);
                 } else {
-                    state.end = snapped.clamp(
-                        (state.start + frame_step).min(clip.source_out),
+                    item.end = snapped.clamp(
+                        (item.start + frame_step).min(clip.source_out),
                         clip.source_out,
                     );
-                    let tl = clip.timeline_start + (state.end - clip.source_in);
+                    let tl = clip.timeline_start + (item.end - clip.source_in);
                     self.seek(tl);
                 }
                 handled_pointer = true;
@@ -724,168 +1274,8 @@ impl EditorApp {
             );
         }
 
-        // Re-read current active bounds so the pill readout updates live mid-drag.
-        let (live_start, live_end) = self
-            .highlight
-            .active
-            .as_ref()
-            .map_or((active.start, active.end), |a| (a.start, a.end));
-        let live_adjusted = (live_start - active.orig_start).abs() > 1e-3
-            || (live_end - active.orig_end).abs() > 1e-3;
-        let dur = (live_end - live_start).max(0.0);
-        let dur_text = if live_adjusted {
-            format!("{dur:.1}s · Adjusted")
-        } else {
-            format!("{dur:.1}s")
-        };
-        let range_text = format!("{} – {}", time(live_start), time(live_end));
-        let orig_range_text = format!("{} – {}", time(active.orig_start), time(active.orig_end));
-
-        // Floating pill toolbar anchored directly above the highlighted bracket:
-        // [ ✦ 46.8s  Preview  Accept  × ]  (or cobalt [ ✦ 52.1s · Adjusted  Preview  Apply  × ])
-        let dur_font = FontId::monospace(11.5);
-        let dur_color = if live_adjusted {
-            theme::ACCENT_SOFT
-        } else {
-            theme::SUGGEST_TEXT
-        };
-        let dur_galley = ui
-            .painter()
-            .layout_no_wrap(dur_text, dur_font.clone(), dur_color);
-        let dur_cap_y = theme::cap_center_y(ui, dur_font);
-        let dur_w = dur_galley.size().x.ceil();
-        let pad_x = 9.0_f32;
-        let gap = 6.0_f32;
-        let preview_w = 58.0_f32;
-        let accept_w = 56.0_f32;
-        let close_w = 20.0_f32;
-        let bar_w =
-            pad_x + 12.0 + 5.0 + dur_w + gap + preview_w + 5.0 + accept_w + 4.0 + close_w + 6.0;
-        let bar_h = 26.0_f32;
-        let ideal_x = ((prop_left + prop_right) * 0.5 - bar_w * 0.5).clamp(
-            visible.left() + 68.0,
-            (visible.right() - bar_w - 8.0).max(visible.left() + 68.0),
-        );
-        let bar_y = (video.top() - bar_h - 4.0).max(visible.top() + 1.0);
-        let bar_rect = Rect::from_min_size(Pos2::new(ideal_x, bar_y), Vec2::new(bar_w, bar_h));
-
-        let mut do_preview = false;
-        let mut do_accept = false;
-        let mut do_dismiss = false;
-
-        let bar_painter = ui.painter();
-        let pill_border = if live_adjusted {
-            theme::ACCENT.gamma_multiply(0.68)
-        } else {
-            theme::SUGGEST.gamma_multiply(0.62)
-        };
-        bar_painter.rect(
-            bar_rect,
-            13.0,
-            Color32::from_rgba_unmultiplied(17, 19, 25, 245),
-            Stroke::new(1.0, pill_border),
-            egui::StrokeKind::Inside,
-        );
-        let sparkle_center = Pos2::new(bar_rect.left() + pad_x + 6.0, bar_rect.center().y);
-        icons::paint(
-            bar_painter,
-            sparkle_center,
-            11.0,
-            icons::Icon::Sparkle,
-            theme::SUGGEST,
-        );
-        let dur_left = bar_rect.left() + pad_x + 12.0 + 5.0;
-        let ppp = ui.pixels_per_point();
-        let dur_pos = Pos2::new(
-            (dur_left * ppp).round() / ppp,
-            ((bar_rect.center().y - dur_cap_y) * ppp).round() / ppp,
-        );
-        bar_painter.galley(dur_pos, dur_galley, dur_color);
-        let dur_hit = Rect::from_min_max(
-            Pos2::new(bar_rect.left() + pad_x, bar_rect.top()),
-            Pos2::new(dur_left + dur_w, bar_rect.bottom()),
-        );
-        let dur_tip = if live_adjusted {
-            format!("Adjusted: {range_text} (suggested: {orig_range_text})")
-        } else {
-            format!("{range_text} — drag the gold handles to adjust")
-        };
-        ui.interact(
-            dur_hit,
-            ui.id().with(("hl-dur-tip", clip.id.0)),
-            Sense::hover(),
-        )
-        .on_hover_text(dur_tip);
-
-        let controls_left = dur_left + dur_w + gap;
-        let controls_rect = Rect::from_min_max(
-            Pos2::new(controls_left, bar_rect.top() + 3.0),
-            Pos2::new(bar_rect.right() - 4.0, bar_rect.bottom() - 3.0),
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(controls_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                let preview = theme::studio_button(
-                    ui,
-                    theme::ButtonTone::Soft,
-                    None,
-                    None,
-                    "Preview",
-                    Vec2::new(preview_w, 20.0),
-                    20.0,
-                )
-                .on_hover_text(format!("Play selected range ({range_text})"));
-                self.controls.insert("highlight-preview", preview.rect);
-                if preview.clicked() {
-                    do_preview = true;
-                }
-
-                let (accept_tone, accept_label) = if live_adjusted {
-                    (theme::ButtonTone::Primary, "Apply")
-                } else {
-                    (theme::ButtonTone::AmberSolid, "Accept")
-                };
-                let accept = theme::studio_button(
-                    ui,
-                    accept_tone,
-                    None,
-                    None,
-                    accept_label,
-                    Vec2::new(accept_w, 20.0),
-                    20.0,
-                )
-                .on_hover_text("Apply this trim (undoable with Ctrl+Z)");
-                self.controls.insert("highlight-accept", accept.rect);
-                if accept.clicked() {
-                    do_accept = true;
-                }
-
-                let dismiss = theme::icon_button(
-                    ui,
-                    icons::Icon::Close,
-                    "Dismiss suggestion (Esc)",
-                    theme::ButtonTone::Ghost,
-                    close_w,
-                );
-                self.controls.insert("highlight-dismiss", dismiss.rect);
-                if dismiss.clicked() {
-                    do_dismiss = true;
-                }
-            },
-        );
-        if ui.rect_contains_pointer(bar_rect) {
-            handled_pointer = true;
-        }
-
-        if do_preview {
-            self.preview_highlight();
-        } else if do_accept {
-            self.accept_highlight();
-        } else if do_dismiss {
-            self.dismiss_highlight();
+        if let Some(idx) = switch_to {
+            self.select_highlight_index(idx);
         }
 
         handled_pointer

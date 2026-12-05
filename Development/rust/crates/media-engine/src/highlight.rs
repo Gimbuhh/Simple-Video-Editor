@@ -33,7 +33,8 @@ const MAX_ANALYZED_SECONDS: f64 = 4.0 * 3600.0;
 const MIN_ANALYZED_SECONDS: f64 = 15.0;
 const MIN_AUDIBLE_TRACK_P95_DB: f32 = -34.0;
 const MIN_AUDIBLE_ARC_PEAK_DB: f32 = -28.0;
-const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v2.4";
+const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v2.6";
+const MAX_SUGGESTIONS: usize = 4;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -74,6 +75,11 @@ pub struct HighlightSuggestion {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HighlightReport {
     pub suggestion: Option<HighlightSuggestion>,
+    /// Distinct, non-overlapping highlight suggestions sorted chronologically
+    /// (up to `MAX_SUGGESTIONS`). When non-empty, `suggestion` holds the
+    /// highest-ranked entry from this list.
+    #[serde(default)]
+    pub suggestions: Vec<HighlightSuggestion>,
     pub reason: String,
     pub analyzed_start: f64,
     pub analyzed_end: f64,
@@ -135,6 +141,7 @@ impl Tools {
         if !span.is_finite() || span < MIN_ANALYZED_SECONDS {
             return Ok(HighlightReport {
                 suggestion: None,
+                suggestions: Vec::new(),
                 reason: "Section is too short for a highlight suggestion".into(),
                 analyzed_start,
                 analyzed_end,
@@ -218,6 +225,7 @@ impl Tools {
         if !audio_tracks.is_empty() && !any_track_audible(&audio_tracks) {
             let report = HighlightReport {
                 suggestion: None,
+                suggestions: Vec::new(),
                 reason: "Audio level is too quiet for a clear highlight".into(),
                 analyzed_start,
                 analyzed_end,
@@ -253,6 +261,7 @@ impl Tools {
             if windows.is_empty() {
                 let report = HighlightReport {
                     suggestion: None,
+                    suggestions: Vec::new(),
                     reason: "No moment stood out strongly above the rest of the section".into(),
                     analyzed_start,
                     analyzed_end,
@@ -452,9 +461,94 @@ fn select_audio_video_windows(
         return Vec::new();
     }
 
-    // Merge overlapping or nearby windows (within 6 s).
+    // Score individual active spans before merging so one long noisy stretch
+    // cannot absorb the entire video-decode budget and starve distinct fights
+    // later in a multi-minute Instant Replay.
+    let budget = (span * 0.58).clamp(65.0, 110.0);
+    let mut scored: Vec<(f64, f64, f64)> = active_spans
+        .into_iter()
+        .map(|(s, e)| {
+            // Bound any single unmerged window around its loudest core so one
+            // continuous noisy stretch doesn't monopolize the decode budget.
+            let (ws, we) = if e - s > 28.0 {
+                let lo = ((s / BIN_SECONDS).floor() as usize).min(n);
+                let hi = ((e / BIN_SECONDS).ceil() as usize).min(n).max(lo + 1);
+                let mut best_i = lo;
+                let mut best_v = -1.0_f32;
+                for (offset, &v) in asig[lo..hi].iter().enumerate() {
+                    if v > best_v {
+                        best_v = v;
+                        best_i = lo + offset;
+                    }
+                }
+                let center = best_i as f64 * BIN_SECONDS;
+                ((center - 14.0).max(s), (center + 14.0).min(e))
+            } else {
+                (s, e)
+            };
+            let lo = ((ws / BIN_SECONDS).floor() as usize).min(n);
+            let hi = ((we / BIN_SECONDS).ceil() as usize).min(n).max(lo + 1);
+            let slice = &asig[lo..hi];
+            let peak = f64::from(slice.iter().copied().fold(0.0_f32, f32::max));
+            let active_sum: f64 = slice
+                .iter()
+                .filter(|&&v| v >= 0.45)
+                .map(|&v| f64::from(v))
+                .sum();
+            let energy = (active_sum * BIN_SECONDS).min(12.0);
+            let strength = peak * 3.2 + energy * 0.35;
+            (ws, we, strength)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+
+    let mut selected: Vec<(f64, f64)> = Vec::new();
+    let mut used = 0.0_f64;
+
+    // First pass: guarantee temporal coverage by reserving the strongest window
+    // in each third of the recording (so late-replay highlights are never
+    // starved by early-replay noise).
+    for bucket in 0..3 {
+        let b_lo = span * (bucket as f64 / 3.0);
+        let b_hi = span * ((bucket + 1) as f64 / 3.0);
+        if let Some(&(s, e, _)) = scored.iter().find(|&&(s, e, _)| {
+            let mid = (s + e) * 0.5;
+            mid >= b_lo && mid <= b_hi && !selected.iter().any(|&(ps, pe)| s < pe && e > ps)
+        }) {
+            let dur = (e - s).max(0.0);
+            if selected.is_empty() || used + dur <= budget {
+                selected.push((s, e));
+                used += dur;
+            }
+        }
+    }
+
+    // Second pass: fill remaining decode budget with the strongest remaining windows.
+    for (s, e, _) in scored {
+        if selected.iter().any(|&(ps, pe)| s >= ps && e <= pe) {
+            continue;
+        }
+        let added = {
+            let mut extra = (e - s).max(0.0);
+            for &(ps, pe) in &selected {
+                let ov = (e.min(pe) - s.max(ps)).max(0.0);
+                extra = (extra - ov).max(0.0);
+            }
+            extra
+        };
+        if added <= 0.5 {
+            continue;
+        }
+        if selected.is_empty() || used + added <= budget {
+            selected.push((s, e));
+            used += added;
+        }
+    }
+    selected.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    // Merge overlapping or nearby selected windows (within 6 s).
     let mut merged: Vec<(f64, f64)> = Vec::new();
-    for (s, e) in active_spans {
+    for (s, e) in selected {
         if let Some(prev) = merged.last_mut()
             && s <= prev.1 + 6.0
         {
@@ -463,39 +557,7 @@ fn select_audio_video_windows(
         }
         merged.push((s, e));
     }
-
-    // Prioritize the strongest audio windows up to a decode budget so dense
-    // multi-minute replays stay fast without missing the main engagement.
-    let budget = (span * 0.42).clamp(55.0, 82.0);
-    let mut scored: Vec<(f64, f64, f64)> = merged
-        .into_iter()
-        .map(|(s, e)| {
-            let lo = ((s / BIN_SECONDS).floor() as usize).min(n);
-            let hi = ((e / BIN_SECONDS).ceil() as usize).min(n).max(lo + 1);
-            let slice = &asig[lo..hi];
-            let peak = f64::from(slice.iter().copied().fold(0.0_f32, f32::max));
-            let active_sum: f64 = slice
-                .iter()
-                .filter(|&&v| v >= 0.45)
-                .map(|&v| f64::from(v))
-                .sum();
-            let energy = (active_sum * BIN_SECONDS).min(24.0);
-            let strength = peak * 3.0 + energy * 0.45;
-            (s, e, strength)
-        })
-        .collect();
-    scored.sort_by(|a, b| b.2.total_cmp(&a.2));
-
-    let mut selected: Vec<(f64, f64)> = Vec::new();
-    let mut used = 0.0_f64;
-    for (s, e, _) in scored {
-        let dur = (e - s).max(0.0);
-        if selected.is_empty() || used + dur <= budget {
-            selected.push((s, e));
-            used += dur;
-        }
-    }
-    selected.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut selected = merged;
 
     let covered: f64 = selected.iter().map(|(s, e)| e - s).sum();
     if covered >= span * 0.65 {
@@ -1141,6 +1203,7 @@ fn analyze_features_masked(
 
     let abstain = |reason: &str, candidates_considered: usize| HighlightReport {
         suggestion: None,
+        suggestions: Vec::new(),
         reason: reason.to_owned(),
         analyzed_start,
         analyzed_end,
@@ -1410,8 +1473,20 @@ fn analyze_features_masked(
         } else {
             1.0
         };
-        let score =
-            (0.55 * prominence + 0.45 * peak_prominence) * duration_weight * coverage_weight;
+        // On long replays (>= 60 s), a brief fragment right at the opening edge
+        // (t < 6 s) is often the tail of an earlier unrelated event cut off by
+        // the rolling Instant Replay buffer; discount it slightly so complete
+        // engagements inside the replay rank ahead of truncated start artifacts.
+        let edge_start_weight = if total_duration >= 60.0 && (core_start as f64 * BIN_SECONDS) < 6.0
+        {
+            0.72
+        } else {
+            1.0
+        };
+        let score = (0.55 * prominence + 0.45 * peak_prominence)
+            * duration_weight
+            * coverage_weight
+            * edge_start_weight;
 
         candidates.push(CandidateArc {
             core_start,
@@ -1469,114 +1544,157 @@ fn analyze_features_masked(
         None
     };
 
-    let best = candidates
+    let mut qualifying: Vec<CandidateArc> = candidates
         .iter()
         .filter(|c| reject_reason(c).is_none())
-        .max_by(|a, b| a.score.total_cmp(&b.score))
-        .cloned();
+        .cloned()
+        .collect();
+    qualifying.sort_by(|a, b| b.score.total_cmp(&a.score));
 
-    let Some(mut best) = best else {
+    if qualifying.is_empty() {
         let top_rejected = candidates
             .iter()
             .max_by(|a, b| a.score.total_cmp(&b.score))
             .and_then(reject_reason)
             .unwrap_or("No clear highlight found");
         return abstain(top_rejected, candidates_considered);
-    };
-
-    // 7b. Multi-phase engagement chaining: in longer gameplay replays (e.g. a
-    //     3-minute Instant Replay), a single fight often starts with an opening
-    //     exchange, pauses 5-14 s for repositioning/reloading on live video,
-    //     and finishes with the climax. Include immediately preceding live
-    //     action arcs that belong to the same continuous engagement while
-    //     keeping the total suggestion bounded.
-    if has_audio && total_duration >= 45.0 {
-        let max_chain_bins = ((total_duration * 0.45).min(45.0) / BIN_SECONDS).round() as usize;
-        let max_phase_gap_bins = if total_duration >= 90.0 { 220 } else { 140 };
-        let mut preceding: Vec<&CandidateArc> = candidates
-            .iter()
-            .filter(|c| {
-                c.core_end <= best.core_start
-                    && c.arc_peak_rms_db >= MIN_AUDIBLE_ARC_PEAK_DB
-                    && c.live_video_ratio >= 0.80
-                    && c.audio_evidence >= 0.30
-                    && c.video_evidence >= 0.35
-            })
-            .collect();
-        preceding.sort_by(|a, b| b.core_end.cmp(&a.core_end));
-        for prev in preceding {
-            let gap = best.core_start.saturating_sub(prev.core_end);
-            if gap > max_phase_gap_bins {
-                break;
-            }
-            let chained_len = best.core_end.saturating_sub(prev.core_start);
-            if chained_len > max_chain_bins {
-                break;
-            }
-            let gap_static = gap > 0
-                && static_frame[prev.core_end..best.core_start]
-                    .iter()
-                    .filter(|&&s| s)
-                    .count()
-                    * 3
-                    >= gap;
-            if gap_static {
-                break;
-            }
-            best.core_start = prev.core_start;
-        }
     }
-
-    // 8. Dialogue-safe & aftermath-aware boundary refinement.
-    let (start_bin, end_bin) = refine_boundaries(
-        best.core_start,
-        best.core_end,
-        n,
-        &combined,
-        &audio_signal,
-        &vad,
-        &scene_cut,
-        &static_frame,
-    );
 
     let frame_step = rate.frame_seconds().max(1.0 / 240.0);
     let snap_frame =
         |t: f64| ((t / frame_step).round() * frame_step).clamp(analyzed_start, analyzed_end);
 
-    let start = snap_frame(analyzed_start + start_bin as f64 * BIN_SECONDS);
-    let end = snap_frame(analyzed_start + end_bin as f64 * BIN_SECONDS);
-    let suggested_duration = end - start;
+    // 7b & 8. Select up to MAX_SUGGESTIONS distinct, non-overlapping refined
+    //         highlights (keeping the highest-scoring pick as primary).
+    let mut accepted: Vec<HighlightSuggestion> = Vec::new();
+    let mut first_reject_reason: Option<&'static str> = None;
 
-    if suggested_duration < 3.5 {
-        return abstain(
-            "Candidate highlight was too short after boundary refinement",
-            candidates_considered,
+    for mut cand in qualifying {
+        if accepted.len() >= MAX_SUGGESTIONS {
+            break;
+        }
+        let cand_core_start_s = analyzed_start + cand.core_start as f64 * BIN_SECONDS;
+        let cand_core_end_s = analyzed_start + cand.core_end as f64 * BIN_SECONDS;
+        if accepted
+            .iter()
+            .any(|s| cand_core_start_s <= s.end + 4.0 && cand_core_end_s >= s.start - 4.0)
+        {
+            continue;
+        }
+
+        // Multi-phase engagement chaining: in longer gameplay replays (e.g. a
+        // 3-minute Instant Replay), a single fight often starts with an opening
+        // exchange, pauses for repositioning/reloading on live video, and
+        // finishes with the climax. Chain immediately preceding live action
+        // arcs that do not collide with already-accepted highlights.
+        if has_audio && total_duration >= 45.0 {
+            let max_chain_bins = ((total_duration * 0.45).min(45.0) / BIN_SECONDS).round() as usize;
+            let max_phase_gap_bins = if total_duration >= 90.0 { 220 } else { 140 };
+            let mut preceding: Vec<&CandidateArc> = candidates
+                .iter()
+                .filter(|c| {
+                    c.core_end <= cand.core_start
+                        && c.arc_peak_rms_db >= MIN_AUDIBLE_ARC_PEAK_DB
+                        && c.live_video_ratio >= 0.80
+                        && c.audio_evidence >= 0.30
+                        && c.video_evidence >= 0.35
+                })
+                .collect();
+            preceding.sort_by(|a, b| b.core_end.cmp(&a.core_end));
+            for prev in preceding {
+                let prev_start_s = analyzed_start + prev.core_start as f64 * BIN_SECONDS;
+                let cand_end_s = analyzed_start + cand.core_end as f64 * BIN_SECONDS;
+                if accepted
+                    .iter()
+                    .any(|s| prev_start_s <= s.end + 2.0 && cand_end_s >= s.start - 2.0)
+                {
+                    break;
+                }
+                let gap = cand.core_start.saturating_sub(prev.core_end);
+                if gap > max_phase_gap_bins {
+                    break;
+                }
+                let chained_len = cand.core_end.saturating_sub(prev.core_start);
+                if chained_len > max_chain_bins {
+                    break;
+                }
+                let gap_static = gap > 0
+                    && static_frame[prev.core_end..cand.core_start]
+                        .iter()
+                        .filter(|&&s| s)
+                        .count()
+                        * 3
+                        >= gap;
+                if gap_static {
+                    break;
+                }
+                cand.core_start = prev.core_start;
+            }
+        }
+
+        let (start_bin, end_bin) = refine_boundaries(
+            cand.core_start,
+            cand.core_end,
+            n,
+            &combined,
+            &audio_signal,
+            &vad,
+            &scene_cut,
+            &static_frame,
         );
-    }
-    if suggested_duration / total_duration >= 0.88 {
-        return abstain(
-            "Highlight spans nearly the entire section; no trim suggested",
-            candidates_considered,
-        );
-    }
 
-    let start_speech_level = f64::from(vad[start_bin.min(n - 1)]);
-    let end_speech_level = f64::from(vad[end_bin.saturating_sub(1).min(n - 1)]);
+        let start = snap_frame(analyzed_start + start_bin as f64 * BIN_SECONDS);
+        let end = snap_frame(analyzed_start + end_bin as f64 * BIN_SECONDS);
+        let suggested_duration = end - start;
 
-    HighlightReport {
-        suggestion: Some(HighlightSuggestion {
+        if suggested_duration < 3.5 {
+            first_reject_reason
+                .get_or_insert("Candidate highlight was too short after boundary refinement");
+            continue;
+        }
+        if suggested_duration / total_duration >= 0.88 {
+            first_reject_reason
+                .get_or_insert("Highlight spans nearly the entire section; no trim suggested");
+            continue;
+        }
+        if accepted
+            .iter()
+            .any(|s| start < s.end + 1.5 && end > s.start - 1.5)
+        {
+            continue;
+        }
+
+        let start_speech_level = f64::from(vad[start_bin.min(n - 1)]);
+        let end_speech_level = f64::from(vad[end_bin.saturating_sub(1).min(n - 1)]);
+
+        accepted.push(HighlightSuggestion {
             start,
             end,
-            core_start: analyzed_start + best.core_start as f64 * BIN_SECONDS,
-            core_end: analyzed_start + best.core_end as f64 * BIN_SECONDS,
-            score: best.score,
-            prominence: best.prominence,
-            audio_evidence: best.audio_evidence,
-            video_evidence: best.video_evidence,
-            vocal_evidence: best.vocal_evidence,
+            core_start: analyzed_start + cand.core_start as f64 * BIN_SECONDS,
+            core_end: analyzed_start + cand.core_end as f64 * BIN_SECONDS,
+            score: cand.score,
+            prominence: cand.prominence,
+            audio_evidence: cand.audio_evidence,
+            video_evidence: cand.video_evidence,
+            vocal_evidence: cand.vocal_evidence,
             start_speech_level,
             end_speech_level,
-        }),
+        });
+    }
+
+    if accepted.is_empty() {
+        return abstain(
+            first_reject_reason.unwrap_or("No clear highlight found"),
+            candidates_considered,
+        );
+    }
+
+    let primary = accepted[0].clone();
+    accepted.sort_by(|a, b| a.start.total_cmp(&b.start));
+
+    HighlightReport {
+        suggestion: Some(primary),
+        suggestions: accepted,
         reason: "Highlight identified".into(),
         analyzed_start,
         analyzed_end,
@@ -2168,6 +2286,51 @@ mod tests {
         assert!(
             report.suggestion.is_none(),
             "Static screen recording must abstain under masked decoding: {report:?}"
+        );
+    }
+
+    #[test]
+    fn detects_multiple_distinct_highlights_chronologically_and_deprioritizes_t0_edge() {
+        let n = 1800; // 180 s
+        let mut audio = calm_audio(n);
+        let mut video = calm_video(n);
+        // Opening edge spike right at t=1..4 s
+        for i in 10..40 {
+            audio[i].rms_db = -12.0;
+            audio[i].flux = 0.22;
+            video[i].global_diff = 0.16;
+            video[i].local_action = 0.22;
+        }
+        // Distinct mid-replay engagement at 60..70 s
+        for i in 600..700 {
+            audio[i].rms_db = -12.0;
+            audio[i].flux = 0.24;
+            video[i].global_diff = 0.16;
+            video[i].local_action = 0.22;
+        }
+        // Distinct late-replay engagement at 130..142 s
+        for i in 1300..1420 {
+            audio[i].rms_db = -11.0;
+            audio[i].flux = 0.26;
+            video[i].global_diff = 0.18;
+            video[i].local_action = 0.25;
+        }
+        let report = analyze_features(&[audio], &video, 0.0, 180.0, fps30());
+        assert!(
+            report.suggestions.len() >= 2,
+            "Expected multiple distinct highlights: {report:?}"
+        );
+        for pair in report.suggestions.windows(2) {
+            assert!(
+                pair[0].end <= pair[1].start,
+                "Suggestions must be chronological and non-overlapping: {:?}",
+                report.suggestions
+            );
+        }
+        let primary = report.suggestion.expect("Expected primary suggestion");
+        assert!(
+            primary.start >= 120.0,
+            "Late sustained fight should outrank t=0 edge spike: {primary:?}"
         );
     }
 }

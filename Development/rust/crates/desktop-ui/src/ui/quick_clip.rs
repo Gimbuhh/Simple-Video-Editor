@@ -1,5 +1,4 @@
 use super::*;
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 
 #[derive(Default)]
@@ -32,14 +31,6 @@ fn locate_stream_deck_icon() -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn reveal_in_explorer(path: &Path) -> std::io::Result<()> {
-    let escaped = path.to_string_lossy().replace('"', "");
-    std::process::Command::new("explorer.exe")
-        .raw_arg(format!("/select,\"{escaped}\""))
-        .spawn()?;
-    Ok(())
 }
 
 fn load_keycap_texture(ctx: &egui::Context, target_px: u32) -> Option<egui::TextureHandle> {
@@ -551,8 +542,22 @@ impl EditorApp {
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 7.0;
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         paint_step_circle(ui, "1");
+                        ui.label(
+                            egui::RichText::new("Drag ")
+                                .size(12.2)
+                                .color(theme::SECONDARY),
+                        );
+                        kbd_pill(ui, "Multi Action");
+                        ui.label(
+                            egui::RichText::new(" onto an empty Stream Deck key and open it.")
+                                .size(12.2)
+                                .color(theme::SECONDARY),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        paint_step_circle(ui, "2");
                         ui.label(
                             egui::RichText::new("Add System → Hotkey set to your Instant Replay shortcut (")
                                 .size(12.2)
@@ -562,7 +567,7 @@ impl EditorApp {
                         ui.label(egui::RichText::new(").").size(12.2).color(theme::SECONDARY));
                     });
                     ui.horizontal_wrapped(|ui| {
-                        paint_step_circle(ui, "2");
+                        paint_step_circle(ui, "3");
                         ui.label(
                             egui::RichText::new(
                                 "Add System → Open pointing to the shortcut you save below, or paste the copied command.",
@@ -574,7 +579,7 @@ impl EditorApp {
                     theme::hairline(ui);
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("OLED key icon:")
+                            egui::RichText::new("Key icon:")
                                 .size(12.0)
                                 .color(theme::MUTED),
                         );
@@ -601,7 +606,7 @@ impl EditorApp {
                     theme::hairline(ui);
                     ui.label(
                         egui::RichText::new(
-                            "Tip: Keep the app in a fixed folder (e.g. Simple Video Editor) and extract updates there so your shortcut keeps working across versions.",
+                            "Saved shortcuts automatically update to point at newer versions when you launch an update.",
                         )
                         .size(11.4)
                         .color(theme::MUTED),
@@ -719,7 +724,7 @@ impl EditorApp {
         }
         if open_icon_folder {
             match locate_stream_deck_icon() {
-                Some(path) => match reveal_in_explorer(&path) {
+                Some(path) => match platform_windows::reveal_in_explorer(&path) {
                     Ok(()) => {
                         self.quick_clip.status = Some((
                             "Opened Explorer with stream-deck-icon.png highlighted.".into(),
@@ -768,6 +773,21 @@ impl EditorApp {
                                 "Catch the latest capture clip in the background with Simple Video Editor",
                             ) {
                                 Ok(()) => {
+                                    if let Some(root) = crate::startup::quick_clip_inbox_root() {
+                                        crate::startup::register_quick_clip_shortcut(
+                                            &root,
+                                            crate::startup::RegisteredShortcut {
+                                                path: shortcut_path.clone(),
+                                                target_exe: exe.clone(),
+                                                version: env!("CARGO_PKG_VERSION").into(),
+                                                custom_folder: self
+                                                    .quick_clip
+                                                    .custom_folder
+                                                    .clone(),
+                                                auto_apply: self.quick_clip.auto_apply,
+                                            },
+                                        );
+                                    }
                                     self.quick_clip.status = Some((
                                         format!("Saved shortcut: {}", shortcut_path.display()),
                                         false,

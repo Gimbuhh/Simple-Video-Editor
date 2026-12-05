@@ -4,7 +4,7 @@ mod display;
 mod shell_com;
 pub use diagnostics::trace_verification_crashes;
 pub use display::{DisplayColor, display_color};
-pub use shell_com::{choose_folder, create_shortcut};
+pub use shell_com::{choose_folder, create_shortcut, read_shortcut_target};
 use std::{
     io,
     os::windows::ffi::OsStrExt,
@@ -540,6 +540,16 @@ pub fn known_videos_directory() -> Option<PathBuf> {
 /// configured recording directory if present, otherwise Windows Videos.
 pub fn default_capture_directory() -> Option<PathBuf> {
     shadowplay_capture_directory().or_else(known_videos_directory)
+}
+
+/// Open Windows File Explorer with `path` selected.
+pub fn reveal_in_explorer(path: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let escaped = path.to_string_lossy().replace('"', "");
+    std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{escaped}\""))
+        .spawn()?;
+    Ok(())
 }
 
 /// Return the current Windows user's Desktop folder (including OneDrive Desktop).

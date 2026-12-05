@@ -159,8 +159,9 @@ impl EditorApp {
                                 "sourceOut": c.source_out,
                             })).collect::<Vec<_>>(),
                             "activeHighlight": self.highlight.active.as_ref().map(|h| serde_json::json!({
-                                "start": h.start,
-                                "end": h.end,
+                                "start": h.start(),
+                                "end": h.end(),
+                                "count": h.items.len(),
                             })),
                             "canUndo": self.editor.can_undo(),
                             "background": self.background_launch,

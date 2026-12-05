@@ -299,6 +299,164 @@ pub fn try_handoff(root: &Path, request: &IncomingClipRequest) -> bool {
     true
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredShortcut {
+    pub path: PathBuf,
+    pub target_exe: PathBuf,
+    pub version: String,
+    pub custom_folder: Option<PathBuf>,
+    pub auto_apply: bool,
+}
+
+pub fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.trim().split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn load_registered_shortcuts(root: &Path) -> Vec<RegisteredShortcut> {
+    let Ok(bytes) = fs::read(root.join("shortcuts.json")) else {
+        return Vec::new();
+    };
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_slice(&bytes) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|v| {
+            let path = PathBuf::from(v.get("path")?.as_str()?);
+            let target_exe = PathBuf::from(v.get("targetExe")?.as_str()?);
+            let version = v.get("version")?.as_str()?.to_owned();
+            let custom_folder = v
+                .get("customFolder")
+                .and_then(|f| f.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let auto_apply = v
+                .get("autoApply")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false);
+            Some(RegisteredShortcut {
+                path,
+                target_exe,
+                version,
+                custom_folder,
+                auto_apply,
+            })
+        })
+        .collect()
+}
+
+fn save_registered_shortcuts(root: &Path, entries: &[RegisteredShortcut]) -> std::io::Result<()> {
+    fs::create_dir_all(root)?;
+    let tmp = root.join(format!("shortcuts-{}.tmp", project_store::unique_id()));
+    let final_path = root.join("shortcuts.json");
+    let json = serde_json::Value::Array(
+        entries
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "path": e.path.to_string_lossy(),
+                    "targetExe": e.target_exe.to_string_lossy(),
+                    "version": e.version,
+                    "customFolder": e.custom_folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    "autoApply": e.auto_apply,
+                })
+            })
+            .collect(),
+    );
+    let bytes = serde_json::to_vec_pretty(&json).map_err(std::io::Error::other)?;
+    fs::write(&tmp, bytes)?;
+    if let Err(err) = fs::rename(&tmp, &final_path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Record a user-saved Quick Clip `.lnk` shortcut so future releases can keep
+/// its target executable up to date automatically.
+pub fn register_quick_clip_shortcut(root: &Path, entry: RegisteredShortcut) {
+    let mut entries = load_registered_shortcuts(root);
+    let key = entry.path.to_string_lossy().to_ascii_lowercase();
+    entries.retain(|existing| existing.path.to_string_lossy().to_ascii_lowercase() != key);
+    entries.push(entry);
+    let _ = save_registered_shortcuts(root, &entries);
+}
+
+/// Reconcile previously saved Quick Clip `.lnk` shortcuts when a newer version
+/// runs or an older target executable has been deleted.
+///
+/// Same-version launches never hijack an existing working shortcut (keeping a
+/// live release shortcut safe when launching a local dev build).
+pub fn reconcile_quick_clip_shortcuts(
+    root: &Path,
+    current_exe: &Path,
+    current_version: &str,
+) -> usize {
+    let mut entries = load_registered_shortcuts(root);
+    if entries.is_empty() {
+        return 0;
+    }
+    let current_ver = parse_semver(current_version);
+    let mut updated = 0_usize;
+    let mut dirty = false;
+    let mut retained = Vec::with_capacity(entries.len());
+
+    for mut entry in entries.drain(..) {
+        if !entry.path.is_file() {
+            dirty = true;
+            continue;
+        }
+        let live_target = platform_windows::read_shortcut_target(&entry.path)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| entry.target_exe.clone());
+        if platform_windows::same_file(&live_target, current_exe).unwrap_or(false) {
+            if entry.version != current_version || entry.target_exe != current_exe {
+                entry.version = current_version.to_owned();
+                entry.target_exe = current_exe.to_path_buf();
+                dirty = true;
+            }
+            retained.push(entry);
+            continue;
+        }
+        let target_missing = !live_target.is_file();
+        let strictly_newer = current_ver
+            .zip(parse_semver(&entry.version))
+            .is_some_and(|(cur, prev)| cur > prev);
+        if target_missing || strictly_newer {
+            let arguments = quick_clip_arguments(entry.custom_folder.as_deref(), entry.auto_apply);
+            let working_dir = current_exe
+                .parent()
+                .or_else(|| entry.path.parent())
+                .unwrap_or_else(|| Path::new("."));
+            if platform_windows::create_shortcut(
+                &entry.path,
+                current_exe,
+                &arguments,
+                working_dir,
+                "Catch the latest capture clip in the background with Simple Video Editor",
+            )
+            .is_ok()
+            {
+                entry.target_exe = current_exe.to_path_buf();
+                entry.version = current_version.to_owned();
+                updated += 1;
+                dirty = true;
+            }
+        }
+        retained.push(entry);
+    }
+
+    if dirty {
+        let _ = save_registered_shortcuts(root, &retained);
+    }
+    updated
+}
+
 fn is_watchable_video(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -566,6 +724,64 @@ mod tests {
 
         drop(host);
         assert!(!try_handoff(&root, &request));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn quick_clip_shortcuts_auto_update_on_newer_version_or_missing_target_only() {
+        let root = std::env::temp_dir().join(format!(
+            "sve-shortcut-reconcile-{}",
+            project_store::unique_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let exe_a = root.join("old-release").join("Simple Video Editor.exe");
+        let exe_b = root.join("new-release").join("Simple Video Editor.exe");
+        fs::create_dir_all(exe_a.parent().unwrap()).unwrap();
+        fs::create_dir_all(exe_b.parent().unwrap()).unwrap();
+        fs::write(&exe_a, b"old").unwrap();
+        fs::write(&exe_b, b"new").unwrap();
+        let lnk = root.join("Quick Clip.lnk");
+        platform_windows::create_shortcut(
+            &lnk,
+            &exe_a,
+            &quick_clip_arguments(None, false),
+            exe_a.parent().unwrap(),
+            "test",
+        )
+        .unwrap();
+        register_quick_clip_shortcut(
+            &root,
+            RegisteredShortcut {
+                path: lnk.clone(),
+                target_exe: exe_a.clone(),
+                version: "1.2.0".into(),
+                custom_folder: None,
+                auto_apply: false,
+            },
+        );
+
+        // Same version must NOT hijack a working shortcut.
+        assert_eq!(reconcile_quick_clip_shortcuts(&root, &exe_b, "1.2.0"), 0);
+        let target = platform_windows::read_shortcut_target(&lnk)
+            .unwrap()
+            .unwrap();
+        assert!(platform_windows::same_file(&target, &exe_a).unwrap());
+
+        // Strictly newer version upgrades the shortcut automatically.
+        assert_eq!(reconcile_quick_clip_shortcuts(&root, &exe_b, "1.3.0"), 1);
+        let target = platform_windows::read_shortcut_target(&lnk)
+            .unwrap()
+            .unwrap();
+        assert!(platform_windows::same_file(&target, &exe_b).unwrap());
+
+        // Deleting the current target heals the shortcut even on the same version.
+        fs::remove_file(&exe_b).unwrap();
+        assert_eq!(reconcile_quick_clip_shortcuts(&root, &exe_a, "1.3.0"), 1);
+        let target = platform_windows::read_shortcut_target(&lnk)
+            .unwrap()
+            .unwrap();
+        assert!(platform_windows::same_file(&target, &exe_a).unwrap());
+
         let _ = fs::remove_dir_all(&root);
     }
 }

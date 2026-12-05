@@ -379,6 +379,45 @@ pub fn create_shortcut(
     Ok(())
 }
 
+/// Read the target executable path stored inside an existing Windows `.lnk`
+/// shortcut via COM `IShellLinkW` + `IPersistFile`.
+pub fn read_shortcut_target(shortcut_path: &Path) -> io::Result<Option<PathBuf>> {
+    let _com = ComGuard::enter()?;
+    let link: ComPtr<IShellLinkWVtbl> = co_create(
+        &CLSID_SHELL_LINK,
+        &IID_ISHELL_LINK_W,
+        "Windows could not initialize ShellLink",
+    )?;
+    let persist: ComPtr<IPersistFileVtbl> = link.query_interface(
+        &IID_IPERSIST_FILE,
+        "Windows could not query IPersistFile on ShellLink",
+    )?;
+    let shortcut_w = wide(shortcut_path.as_os_str());
+    // SAFETY: `STGM_READ` (0) loads the existing shortcut read-only.
+    check_hr("Windows could not load the shortcut", unsafe {
+        (persist.vtbl().load)(persist.raw, shortcut_w.as_ptr(), 0)
+    })?;
+    let mut path_buf = vec![0_u16; 2048];
+    // SAFETY: valid writable UTF-16 buffer matching `path_buf.len()`.
+    check_hr("Could not read shortcut target path", unsafe {
+        (link.vtbl().get_path)(
+            link.raw,
+            path_buf.as_mut_ptr(),
+            path_buf.len() as i32,
+            ptr::null_mut(),
+            0,
+        )
+    })?;
+    let len = path_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(path_buf.len());
+    if len == 0 {
+        return Ok(None);
+    }
+    Ok(Some(PathBuf::from(OsString::from_wide(&path_buf[..len]))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

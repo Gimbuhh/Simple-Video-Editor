@@ -469,17 +469,25 @@ impl EditorApp {
                                     add_ids = Some(vec![source_id]);
                                 }
                                 response.context_menu(|ui| {
-                                    if ui
-                                        .button("Add to timeline")
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    if theme::menu_item(ui, "Add to timeline").clicked() {
                                         add_ids = Some(vec![source_id]);
                                         ui.close();
                                     }
-                                    if ui
-                                        .button("Remove from project")
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    let reveal_path = PathBuf::from(&path_str);
+                                    if theme::menu_item(ui, "Show in Explorer")
+                                        .on_hover_text("Open this file's folder in Windows Explorer")
+                                        .clicked()
+                                    {
+                                        if let Err(err) =
+                                            platform_windows::reveal_in_explorer(&reveal_path)
+                                        {
+                                            self.fail(format!("Could not open Explorer: {err}"));
+                                        }
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if theme::menu_item(ui, "Remove from project")
                                         .on_hover_text("Removes this recording and its timeline sections; the original file stays unchanged")
                                         .clicked()
                                     {

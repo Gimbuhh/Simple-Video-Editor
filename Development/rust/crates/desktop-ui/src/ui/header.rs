@@ -113,6 +113,30 @@ impl EditorApp {
                         if export.clicked() {
                             self.export();
                         }
+                        if self.editor.timeline().clips().len() >= 2 {
+                            let batch_btn = ui
+                                .add_enabled_ui(!self.busy, |ui| {
+                                    theme::studio_button(
+                                        ui,
+                                        theme::ButtonTone::Soft,
+                                        None,
+                                        None,
+                                        "Export clips…",
+                                        Vec2::new(102.0, 28.0),
+                                        28.0,
+                                    )
+                                })
+                                .inner
+                                .on_hover_text(
+                                    "Export each timeline clip as its own separate MP4 file",
+                                );
+                            self.controls.insert("export-clips", batch_btn.rect);
+                            if batch_btn.clicked() {
+                                self.open_batch_export();
+                            }
+                        } else {
+                            self.controls.remove("export-clips");
+                        }
                         self.more_options(ui);
                         let save_btn = ui
                             .add_enabled_ui(!self.busy && has_content, |ui| {

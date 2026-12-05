@@ -68,7 +68,7 @@ impl TabSlot {
                     .clips()
                     .iter()
                     .find(|c| c.id == hl.clip_id)
-                    .map(|c| c.timeline_start + (hl.start - c.source_in).max(0.0))
+                    .map(|c| c.timeline_start + (hl.start() - c.source_in).max(0.0))
             })
             .unwrap_or(0.0);
         let highlight = highlight::HighlightState {
@@ -310,7 +310,7 @@ impl EditorApp {
                             };
                             match tools.suggest_highlight(&source, options, &cancel) {
                                 Ok(report) => {
-                                    if let Some(suggestion) = report.suggestion {
+                                    if let Some(ref suggestion) = report.suggestion {
                                         let start = suggestion.start.clamp(0.0, source.duration);
                                         let end = suggestion.end.clamp(start, source.duration);
                                         if request.apply_suggestion {
@@ -327,17 +327,14 @@ impl EditorApp {
                                             }
                                         } else if let Some(clip) = editor.timeline().clips().first()
                                         {
-                                            active_highlight = Some(highlight::ActiveHighlight {
-                                                clip_id: clip.id,
-                                                source_id: source.id,
-                                                clip_in: clip.source_in,
-                                                clip_out: clip.source_out,
-                                                orig_start: start,
-                                                orig_end: end,
-                                                start,
-                                                end,
-                                                drag: None,
-                                            });
+                                            active_highlight =
+                                                highlight::ActiveHighlight::from_report(
+                                                    clip.id,
+                                                    source.id,
+                                                    clip.source_in,
+                                                    clip.source_out,
+                                                    &report,
+                                                );
                                         }
                                     } else {
                                         message = "No clear highlight found".into();
@@ -643,8 +640,9 @@ impl EditorApp {
                         "sourceOut": c.source_out,
                     })).collect::<Vec<_>>(),
                     "activeHighlight": active_highlight.map(|h| serde_json::json!({
-                        "start": h.start,
-                        "end": h.end,
+                        "start": h.start(),
+                        "end": h.end(),
+                        "count": h.items.len(),
                     })),
                 }))
             })

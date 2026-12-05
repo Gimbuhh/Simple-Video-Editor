@@ -1,5 +1,6 @@
 mod audio_items;
 mod audio_verification;
+mod batch_export;
 mod click_verification;
 mod clip_actions;
 mod header;
@@ -44,6 +45,7 @@ enum Event {
     Cache(Result<(usize, u64), String>),
     Progress(f64, String),
     Exported(Result<(PathBuf, bool), String>),
+    BatchExported(Result<(usize, PathBuf, bool), String>),
     Missing(PathBuf, Vec<String>),
     Highlight {
         job_id: u64,
@@ -165,6 +167,7 @@ pub struct EditorApp {
     window_title: String,
     highlight: highlight::HighlightState,
     quick_clip: quick_clip::QuickClipDialog,
+    batch_export: batch_export::BatchExportDialog,
     active_tab_id: u64,
     next_tab_id: u64,
     tab_order: Vec<u64>,
@@ -247,6 +250,33 @@ impl EditorApp {
                 }
             }));
         }
+        let startup_toast = if verification.is_none()
+            && !launch.background
+            && std::env::var_os("SVE_VERIFY_LAUNCH_DIRECTORY").is_none()
+            && let (Some(root), Ok(exe)) = (
+                crate::startup::quick_clip_inbox_root(),
+                std::env::current_exe(),
+            ) {
+            let count = crate::startup::reconcile_quick_clip_shortcuts(
+                &root,
+                &exe,
+                env!("CARGO_PKG_VERSION"),
+            );
+            if count > 0 {
+                let plural = if count == 1 { "" } else { "s" };
+                Some((
+                    format!(
+                        "Updated Quick Clip shortcut{plural} to {}",
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                    Instant::now(),
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(Self {
             playback: None,
             audio_playback: None,
@@ -317,6 +347,7 @@ impl EditorApp {
             window_title: String::new(),
             highlight: highlight::HighlightState::default(),
             quick_clip: quick_clip::QuickClipDialog::default(),
+            batch_export: batch_export::BatchExportDialog::default(),
             active_tab_id: 1,
             next_tab_id: 1,
             tab_order: vec![1],
@@ -326,7 +357,7 @@ impl EditorApp {
             incoming_tab_jobs: 0,
             left_collapsed,
             inspector_tab: 0,
-            toast: None,
+            toast: startup_toast,
             editing_title: None,
             title_focus_pending: false,
         })
@@ -1469,6 +1500,23 @@ impl EditorApp {
                         Err(e) => self.fail(e),
                     }
                 }
+                Event::BatchExported(result) => {
+                    self.busy = false;
+                    self.exporting = false;
+                    match result {
+                        Ok((count, dir, gpu)) => {
+                            let plural = if count == 1 { "" } else { "s" };
+                            let msg = format!(
+                                "Exported {count} clip{plural} to {} · {}",
+                                dir.display(),
+                                if gpu { "NVIDIA" } else { "CPU" }
+                            );
+                            self.message = msg;
+                            self.show_toast(format!("Exported {count} clip{plural} separately"));
+                        }
+                        Err(e) => self.fail(e),
+                    }
+                }
                 Event::Highlight {
                     job_id,
                     clip_id,
@@ -1748,6 +1796,7 @@ impl eframe::App for EditorApp {
             self.playback(ctx);
         }
         self.quick_clip_modal(ctx);
+        self.batch_export_modal(ctx);
         // Subtle fade-up toast pill anchored near the bottom center of the workspace
         // (pure egui surface, away from the native video child window so rounded
         // corners and soft drop shadows blend cleanly without GDI cutout boxes).

@@ -161,13 +161,14 @@ fn run() -> media_engine::Result<()> {
             let kept = s.end - s.start;
             let pct = (kept / source.duration.max(0.001)) * 100.0;
             println!(
-                "[SUGGEST] {label} ({:.1}s, {}x{}@{:.0}fps, {}a{}) -> {}..{} ({:.1}s, {:.0}%) | core {}..{} | score={:.2} prom={:.2} aud={:.2} vid={:.2} voc={:.2} | speech_edge=({:.2},{:.2}) | {}ms (a:{} v:{} s:{})",
+                "[SUGGEST] {label} ({:.1}s, {}x{}@{:.0}fps, {}a{}, {} highlights) -> {}..{} ({:.1}s, {:.0}%) | core {}..{} | score={:.2} prom={:.2} aud={:.2} vid={:.2} voc={:.2} | speech_edge=({:.2},{:.2}) | {}ms (a:{} v:{} s:{})",
                 source.duration,
                 source.width,
                 source.height,
                 source.rate.fps(),
                 source.audio.len(),
                 if source.hdr() { ", HDR" } else { "" },
+                report.suggestions.len(),
                 format_mmss(s.start),
                 format_mmss(s.end),
                 kept,
@@ -186,6 +187,28 @@ fn run() -> media_engine::Result<()> {
                 report.video_extract_ms,
                 report.scoring_ms,
             );
+            for (i, item) in report.suggestions.iter().enumerate() {
+                let marker =
+                    if (item.start - s.start).abs() < 1e-3 && (item.end - s.end).abs() < 1e-3 {
+                        "*"
+                    } else {
+                        " "
+                    };
+                println!(
+                    "  [{marker}{}] {}..{} ({:.1}s) | core {}..{} | score={:.2} prom={:.2} aud={:.2} vid={:.2} voc={:.2}",
+                    i + 1,
+                    format_mmss(item.start),
+                    format_mmss(item.end),
+                    item.end - item.start,
+                    format_mmss(item.core_start),
+                    format_mmss(item.core_end),
+                    item.score,
+                    item.prominence,
+                    item.audio_evidence,
+                    item.video_evidence,
+                    item.vocal_evidence,
+                );
+            }
         } else {
             println!(
                 "[ABSTAIN] {label} ({:.1}s, {}x{}@{:.0}fps, {}a{}) -> {} (candidates={}) | {}ms (a:{} v:{} s:{})",

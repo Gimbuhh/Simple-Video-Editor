@@ -10,16 +10,16 @@ Projects saved by 1.1 and 1.2 cannot be opened in 1.0.x. Keep original project f
 
 ## Run
 
-Extract the complete portable ZIP into a fixed folder (such as `Simple Video Editor`) and open **Simple Video Editor.exe**. Extracting future updates into that same folder keeps shortcuts and Stream Deck actions working across versions. Keep **bin** and **docs** beside it. The Rust app needs no installer, account, .NET runtime, or separately installed FFmpeg.
+Extract the complete portable ZIP and open **Simple Video Editor.exe**. Keep **bin** and **docs** beside it. The Rust app needs no installer, account, .NET runtime, or separately installed FFmpeg. Saved Quick Clip shortcuts update automatically when you open a newer release.
 
 [Windows releases](https://github.com/Gimbuhh/simple-video-editor/releases) require access to this private repository. To build from source, use the commands below.
 
 ## Editing
 
 1. Import recordings, select one for preview, and use **Add to timeline**, **Add all**, or drag a recording onto the timeline.
-2. Drag linked sections to move them. Drag edges to trim, split at the playhead, or remove sections. Select a video section of at least 15 seconds and click **Suggest highlight** (or right-click it) to propose trim boundaries directly on the timeline, then preview, adjust handles, accept, or dismiss. Right-click a section and choose **Separate audio** to edit its audio independently; **Link audio** rejoins items with matching trim and position. Gaps and repeated sections are preserved.
+2. Drag linked sections to move them. Drag edges to trim, split at the playhead, or remove sections. Select a video section of at least 15 seconds and click **Suggest highlight** (or right-click it) to propose one or more highlight ranges on the timeline, then switch between them, preview, adjust handles, accept, keep all as separate clips, or dismiss. Right-click a section to **Export this clip…** or **Separate audio** (**Link audio** rejoins items with matching trim and position), or right-click a clip in the library for **Show in Explorer**. Gaps and repeated sections are preserved.
 3. Expand **Export settings** in the right sidebar to choose size, frame rate, SDR/HDR10 color and codec. Per-section audio stream, gain, mute, fades, fit/fill/crop and rotation are saved with the project.
-4. Export an MP4 using NVIDIA encoding when supported, with CPU fallback.
+4. Export the timeline to MP4 using NVIDIA encoding when supported (with CPU fallback), or use **Export clips…** (when 2+ clips are on the timeline) to export each clip separately with its own filename.
 
 PQ and HLG inputs are supported. HDR-to-SDR conversion uses scene-aware tone and color mapping on compatible Vulkan graphics, with standard CPU conversion otherwise. Preview, thumbnails and exports share that choice. Native HDR presentation is requested only when Windows reports active HDR on the preview display; software preview uses SDR. Physical HDR presentation is not certified by metadata or screenshots.
 
@@ -45,11 +45,11 @@ Press one button while gaming to save an NVIDIA Shadowplay Instant Replay and ha
 
 1. Open **Simple Video Editor.exe**, click **…** (top right), and choose **Stream Deck setup…**.
 2. Confirm the auto-detected capture folder (it finds your Shadowplay recording folder automatically, or falls back to Windows Videos) and keep **Stage for review** (default—press `Space` to preview the highlight, adjust handles if needed, or click **Accept**) or switch to **Auto-trim highlight** (`Ctrl+Z` restores the full clip).
-3. Click **Save shortcut…** and choose where to save `Quick Clip - Simple Video Editor.lnk` (or click **Copy command**).
-4. In the Elgato Stream Deck app, drag a **Multi Action** onto an empty key and add two actions:
+3. Click **Save shortcut…** and choose where to save `Quick Clip - Simple Video Editor.lnk` (saved shortcuts update automatically when you launch future versions), or click **Copy command**.
+4. In the Elgato Stream Deck app, drag a **Multi Action** onto an empty key, open it, and add two actions:
    - **System → Hotkey**: your NVIDIA Shadowplay **Save Instant Replay** shortcut (usually `Alt+F10`).
    - **System → Open**: click **Browse** and select the `Quick Clip - Simple Video Editor.lnk` shortcut you saved (or paste the copied command).
-5. *(Optional)* Set the Multi Action button icon to [stream-deck-icon.png](docs/images/stream-deck-icon.png).
+5. *(Optional)* Set the Multi Action key icon to [stream-deck-icon.png](docs/images/stream-deck-icon.png).
 
 ## Development
 
