@@ -265,6 +265,7 @@ impl EditorApp {
                 .corner_radius(egui::CornerRadius::same(8))
                 .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let folder_text = self
                             .batch_export
@@ -272,21 +273,28 @@ impl EditorApp {
                             .as_ref()
                             .map(|p| p.display().to_string())
                             .unwrap_or_else(|| "Choose an output folder…".into());
-                        let text_w = (ui.available_width() - 88.0).max(120.0);
-                        ui.add_sized(
-                            Vec2::new(text_w, 24.0),
-                            egui::Label::new(
-                                egui::RichText::new(&folder_text)
-                                    .font(FontId::monospace(11.8))
-                                    .color(if self.batch_export.output_dir.is_some() {
-                                        theme::TEXT
-                                    } else {
-                                        theme::MUTED
-                                    }),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(&folder_text);
+                        let text_w = (ui.available_width() - 84.0).max(120.0);
+                        let (bar_rect, bar_resp) =
+                            ui.allocate_exact_size(Vec2::new(text_w, 24.0), Sense::hover());
+                        let font = FontId::monospace(11.8);
+                        let color = if self.batch_export.output_dir.is_some() {
+                            theme::TEXT
+                        } else {
+                            theme::MUTED
+                        };
+                        let galley = ui.painter().layout_no_wrap(
+                            folder_text.clone(),
+                            font.clone(),
+                            color,
+                        );
+                        let cap_y = theme::cap_center_y(ui, font);
+                        let ppp = ui.pixels_per_point();
+                        let pos = Pos2::new(
+                            (bar_rect.left() * ppp).round() / ppp,
+                            ((bar_rect.center().y - cap_y) * ppp).round() / ppp,
+                        );
+                        ui.painter().with_clip_rect(bar_rect).galley(pos, galley, color);
+                        bar_resp.on_hover_text(&folder_text);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if theme::studio_button(
                                 ui,
@@ -311,10 +319,12 @@ impl EditorApp {
                     .size(11.0)
                     .color(theme::MUTED),
             );
+            let row_w = ui.available_width();
             egui::ScrollArea::vertical()
                 .id_salt("batch-export-clips")
                 .max_height(260.0)
                 .show(ui, |ui| {
+                    ui.set_width(row_w);
                     ui.spacing_mut().item_spacing.y = 6.0;
                     for item in &mut self.batch_export.items {
                         egui::Frame::new()
@@ -323,28 +333,61 @@ impl EditorApp {
                             .corner_radius(egui::CornerRadius::same(8))
                             .inner_margin(egui::Margin::symmetric(10, 7))
                             .show(ui, |ui| {
+                                ui.set_width((row_w - 22.0).max(200.0));
                                 ui.horizontal(|ui| {
                                     ui.checkbox(&mut item.selected, "");
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "#{} · {:.1}s",
-                                            item.index, item.duration
-                                        ))
-                                        .font(FontId::monospace(11.5))
-                                        .color(theme::SECONDARY),
-                                    )
-                                    .on_hover_text(&item.range_label);
-                                    let field_w = (ui.available_width() - 38.0).max(120.0);
+                                    let meta_font = FontId::monospace(11.5);
+                                    let meta_text =
+                                        format!("#{} · {:.1}s", item.index, item.duration);
+                                    let (meta_rect, meta_resp) = ui.allocate_exact_size(
+                                        Vec2::new(82.0, 22.0),
+                                        Sense::hover(),
+                                    );
+                                    let meta_galley = ui.painter().layout_no_wrap(
+                                        meta_text,
+                                        meta_font.clone(),
+                                        theme::SECONDARY,
+                                    );
+                                    let meta_cap = theme::cap_center_y(ui, meta_font);
+                                    let ppp = ui.pixels_per_point();
+                                    ui.painter().with_clip_rect(meta_rect).galley(
+                                        Pos2::new(
+                                            (meta_rect.left() * ppp).round() / ppp,
+                                            ((meta_rect.center().y - meta_cap) * ppp).round() / ppp,
+                                        ),
+                                        meta_galley,
+                                        theme::SECONDARY,
+                                    );
+                                    meta_resp.on_hover_text(&item.range_label);
+
+                                    let ext_w = 34.0;
+                                    let field_w =
+                                        (ui.available_width() - ext_w - ui.spacing().item_spacing.x)
+                                            .max(120.0);
                                     ui.add_enabled(
                                         item.selected,
                                         egui::TextEdit::singleline(&mut item.filename)
                                             .desired_width(field_w)
                                             .hint_text("Filename"),
                                     );
-                                    ui.label(
-                                        egui::RichText::new(".mp4")
-                                            .font(FontId::monospace(11.5))
-                                            .color(theme::MUTED),
+                                    let ext_font = FontId::monospace(11.5);
+                                    let (ext_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(ext_w, 22.0),
+                                        Sense::hover(),
+                                    );
+                                    let ext_galley = ui.painter().layout_no_wrap(
+                                        ".mp4".into(),
+                                        ext_font.clone(),
+                                        theme::MUTED,
+                                    );
+                                    let ext_cap = theme::cap_center_y(ui, ext_font);
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            (ext_rect.left() * ppp).round() / ppp,
+                                            ((ext_rect.center().y - ext_cap) * ppp).round() / ppp,
+                                        ),
+                                        ext_galley,
+                                        theme::MUTED,
                                     );
                                 });
                             });

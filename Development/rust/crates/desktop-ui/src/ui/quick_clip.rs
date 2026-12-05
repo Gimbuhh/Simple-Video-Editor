@@ -603,14 +603,6 @@ impl EditorApp {
                             }
                         });
                     });
-                    theme::hairline(ui);
-                    ui.label(
-                        egui::RichText::new(
-                            "Saved shortcuts automatically update to point at newer versions when you launch an update.",
-                        )
-                        .size(11.4)
-                        .color(theme::MUTED),
-                    );
                 });
 
             if let Some((status, is_error)) = &self.quick_clip.status {

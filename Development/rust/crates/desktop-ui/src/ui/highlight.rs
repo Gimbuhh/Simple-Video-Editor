@@ -127,6 +127,29 @@ impl HighlightState {
     }
 }
 
+fn centered_mono_label(
+    ui: &mut egui::Ui,
+    text: String,
+    size: f32,
+    color: Color32,
+    height: f32,
+) -> egui::Response {
+    let font = FontId::monospace(size);
+    let galley = ui.painter().layout_no_wrap(text, font.clone(), color);
+    let cap_y = theme::cap_center_y(ui, font);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x.ceil(), height), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let ppp = ui.pixels_per_point();
+        let pos = Pos2::new(
+            (rect.left() * ppp).round() / ppp,
+            ((rect.center().y - cap_y) * ppp).round() / ppp,
+        );
+        ui.painter().galley(pos, galley, color);
+    }
+    response
+}
+
 impl EditorApp {
     pub(super) fn highlight_target_clip(&self) -> Option<Clip> {
         if self.library_preview || self.selected_audio.is_some() {
@@ -702,12 +725,8 @@ impl EditorApp {
                             icons::Icon::Sparkle,
                             theme::SUGGEST,
                         );
-                        ui.label(
-                            egui::RichText::new(dur_text)
-                                .font(FontId::monospace(11.8))
-                                .color(dur_color),
-                        )
-                        .on_hover_text(dur_tip);
+                        centered_mono_label(ui, dur_text, 11.8, dur_color, 21.0)
+                            .on_hover_text(dur_tip);
 
                         if count > 1 {
                             if theme::studio_button(
@@ -724,10 +743,12 @@ impl EditorApp {
                             {
                                 do_prev = true;
                             }
-                            ui.label(
-                                egui::RichText::new(format!("{}/{count}", selected + 1))
-                                    .font(FontId::monospace(11.2))
-                                    .color(theme::SECONDARY),
+                            centered_mono_label(
+                                ui,
+                                format!("{}/{count}", selected + 1),
+                                11.2,
+                                theme::SECONDARY,
+                                21.0,
                             )
                             .on_hover_text("Click any highlighted range on the clip to switch");
                             if theme::studio_button(
