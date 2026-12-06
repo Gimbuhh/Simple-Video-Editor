@@ -82,6 +82,12 @@ fn main() -> eframe::Result {
     .expect("The embedded application icon must be a valid PNG")
     .resize_exact(256, 256, image::imageops::FilterType::Lanczos3)
     .into_rgba8();
+    let persist_window = !verify_desktop && !launch_verify && !capture_hold;
+    let saved_window = if persist_window {
+        startup::window_state_path().and_then(|p| startup::load_window_placement(&p))
+    } else {
+        None
+    };
     let mut viewport = egui::ViewportBuilder::default()
         .with_icon(egui::IconData {
             rgba: icon.into_raw(),
@@ -90,6 +96,15 @@ fn main() -> eframe::Result {
         })
         .with_inner_size([1360.0, 900.0])
         .with_min_inner_size([1000.0, 740.0]);
+    if persist_window {
+        if let Some(pos) = platform_windows::initial_viewport_position(saved_window, 1360.0, 900.0)
+        {
+            viewport = viewport.with_position(pos);
+        }
+        if !launch.background && saved_window.is_some_and(|w| w.maximized) {
+            viewport = viewport.with_maximized(true);
+        }
+    }
     if capture_hold || launch.background {
         viewport = viewport.with_active(false);
     }
@@ -124,7 +139,13 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             verification::record_desktop_renderer(cc)?;
-            Ok(Box::new(ui::EditorApp::new(cc, launch, quick_clip_host)?))
+            Ok(Box::new(ui::EditorApp::new(
+                cc,
+                launch,
+                quick_clip_host,
+                saved_window,
+                persist_window,
+            )?))
         }),
     )
 }

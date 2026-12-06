@@ -180,16 +180,27 @@ pub struct EditorApp {
     toast: Option<(String, Instant)>,
     editing_title: Option<String>,
     title_focus_pending: bool,
+    window_state_path: Option<PathBuf>,
 }
 impl EditorApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         launch: crate::startup::LaunchOptions,
         quick_clip_host: Option<crate::startup::QuickClipHost>,
+        saved_window: Option<platform_windows::WindowPlacement>,
+        persist_window: bool,
     ) -> media_engine::Result<Self> {
         let owner = match cc.window_handle()?.as_raw() {
             raw_window_handle::RawWindowHandle::Win32(h) => h.hwnd.get(),
             _ => return Err("Windows is required".into()),
+        };
+        if persist_window {
+            platform_windows::apply_window_placement(owner, saved_window, launch.background);
+        }
+        let window_state_path = if persist_window {
+            crate::startup::window_state_path()
+        } else {
+            None
         };
         let video = platform_windows::VideoWindow::new(owner)?;
         theme::configure(&cc.egui_ctx);
@@ -360,6 +371,7 @@ impl EditorApp {
             toast: startup_toast,
             editing_title: None,
             title_focus_pending: false,
+            window_state_path,
         })
     }
     pub(super) fn show_toast(&mut self, text: String) {
@@ -2075,6 +2087,12 @@ impl eframe::App for EditorApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.message = "Cancel the active operation before closing".into();
             } else if self.discard_all_tabs() {
+                if !self.background_launch
+                    && let Some(path) = &self.window_state_path
+                    && let Some(placement) = platform_windows::get_window_placement(self.owner)
+                {
+                    let _ = crate::startup::save_window_placement(path, placement);
+                }
                 self.close_approved = true;
                 self.cancel.store(true, Ordering::Release);
                 self.inbox_stop.store(true, Ordering::Release);

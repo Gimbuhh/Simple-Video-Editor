@@ -183,6 +183,62 @@ pub fn quick_clip_inbox_root() -> Option<PathBuf> {
     })
 }
 
+pub fn window_state_path() -> Option<PathBuf> {
+    if let Some(override_path) = std::env::var_os("SVE_WINDOW_STATE_PATH")
+        && !override_path.is_empty()
+    {
+        return Some(PathBuf::from(override_path));
+    }
+    std::env::var_os("LOCALAPPDATA").map(|base| {
+        PathBuf::from(base)
+            .join("SimpleVideoEditor")
+            .join("window.json")
+    })
+}
+
+pub fn load_window_placement(path: &Path) -> Option<platform_windows::WindowPlacement> {
+    let bytes = fs::read(path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let placement = platform_windows::WindowPlacement {
+        left: value.get("left")?.as_i64()?.try_into().ok()?,
+        top: value.get("top")?.as_i64()?.try_into().ok()?,
+        right: value.get("right")?.as_i64()?.try_into().ok()?,
+        bottom: value.get("bottom")?.as_i64()?.try_into().ok()?,
+        maximized: value
+            .get("maximized")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+    };
+    placement.is_valid().then_some(placement)
+}
+
+pub fn save_window_placement(
+    path: &Path,
+    placement: platform_windows::WindowPlacement,
+) -> std::io::Result<()> {
+    if !placement.is_valid() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", project_store::unique_id()));
+    let json = serde_json::json!({
+        "left": placement.left,
+        "top": placement.top,
+        "right": placement.right,
+        "bottom": placement.bottom,
+        "maximized": placement.maximized,
+    });
+    let bytes = serde_json::to_vec_pretty(&json).map_err(std::io::Error::other)?;
+    fs::write(&tmp, bytes)?;
+    if let Err(err) = platform_windows::replace_file(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub struct QuickClipHost {
     _lock: fs::File,
     inbox_dir: PathBuf,
@@ -781,6 +837,35 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(platform_windows::same_file(&target, &exe_a).unwrap());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn window_placement_round_trips_and_rejects_degenerate_bounds() {
+        let root = std::env::temp_dir().join(format!(
+            "sve-window-state-{}-{}",
+            std::process::id(),
+            project_store::unique_id()
+        ));
+        let path = root.join("window.json");
+        let saved = platform_windows::WindowPlacement {
+            left: 240,
+            top: 80,
+            right: 1640,
+            bottom: 980,
+            maximized: true,
+        };
+        save_window_placement(&path, saved).unwrap();
+        assert_eq!(load_window_placement(&path), Some(saved));
+
+        // Degenerate rectangles are ignored by save and rejected by load.
+        fs::write(
+            &path,
+            br#"{"left": 0, "top": 0, "right": 100, "bottom": 100, "maximized": false}"#,
+        )
+        .unwrap();
+        assert_eq!(load_window_placement(&path), None);
 
         let _ = fs::remove_dir_all(&root);
     }
