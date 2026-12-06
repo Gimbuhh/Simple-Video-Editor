@@ -35,7 +35,7 @@ const MAX_ANALYZED_SECONDS: f64 = 4.0 * 3600.0;
 const MIN_ANALYZED_SECONDS: f64 = 15.0;
 const MIN_AUDIBLE_TRACK_P95_DB: f32 = -34.0;
 const MIN_AUDIBLE_ARC_PEAK_DB: f32 = -28.0;
-const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-1.2.0";
+const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-1.2.0-2";
 const MAX_SUGGESTIONS: usize = 4;
 const ACTIVITY_CURVE_SAMPLES: usize = 160;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
@@ -1263,12 +1263,12 @@ fn compute_video_bin_rgb(
             let cy = rgb_luma(cr, cg, cb);
             if y < 2 {
                 top_bar_luma_sum += u32::from(cy);
-                if cy < 38 {
+                if cy < 30 {
                     top_bar_dark += 1;
                 }
             } else if y >= VIDEO_HEIGHT - 3 {
                 bot_bar_luma_sum += u32::from(cy);
-                if cy < 38 {
+                if cy < 30 {
                     bot_bar_dark += 1;
                 }
             }
@@ -1298,10 +1298,10 @@ fn compute_video_bin_rgb(
 
     let top_bar_pixels = (2 * VIDEO_WIDTH) as u32;
     let bot_bar_pixels = (3 * VIDEO_WIDTH) as u32;
-    let letterboxed = top_bar_luma_sum < top_bar_pixels * 34
-        && bot_bar_luma_sum < bot_bar_pixels * 34
-        && top_bar_dark * 100 >= top_bar_pixels * 72
-        && bot_bar_dark * 100 >= bot_bar_pixels * 72;
+    let letterboxed = top_bar_luma_sum < top_bar_pixels * 26
+        && bot_bar_luma_sum < bot_bar_pixels * 26
+        && top_bar_dark * 100 >= top_bar_pixels * 82
+        && bot_bar_dark * 100 >= bot_bar_pixels * 82;
 
     let pixel_count = (VIDEO_WIDTH * VIDEO_HEIGHT) as f32;
     let global_diff = (total_sum as f32) / (pixel_count * 255.0);
@@ -1749,11 +1749,15 @@ fn analyze_features_full(
         fullframe_count >= 15 && (fullframe_count as f64 / decoded_count as f64) >= 0.12;
 
     // Combine transient letterbox bars AND OCR-detected non-gameplay overlays
-    // (SPECTATING, YOU PLACED, ELIMINATED BY, FINDING NEXT MATCH, PAUSED, etc.)
+    // (SPECTATING, YOU PLACED, ELIMINATED BY, FINDING NEXT MATCH, BUY PHASE, etc.)
     // into one overlay mask used for baseline exclusion, scoring, and boundaries.
+    // A frame with a confirmed positive OCR play/victory banner (e.g. Valorant's
+    // darkened "WON / ENEMY TEAM ELIMINATED" vignette) is never a negative letterbox.
     let overlay_frame: Vec<bool> = (0..n)
         .map(|i| {
-            let lb = discount_transient_letterbox && letterboxed[i];
+            let ocr_pos =
+                ocr.is_some_and(|o| o.event_signal.get(i).copied().unwrap_or(0.0) >= 0.50);
+            let lb = discount_transient_letterbox && letterboxed[i] && !ocr_pos;
             let ocr_neg = ocr.is_some_and(|o| o.negative_overlay.get(i).copied().unwrap_or(false));
             lb || ocr_neg
         })
@@ -1790,16 +1794,30 @@ fn analyze_features_full(
     let mut vocal_z = vec![0.0_f32; n];
     let mut vad = vec![0.0_f32; n];
     let mut max_rms_db = vec![-70.0_f32; n];
+    let mut primary_rms_db = vec![-70.0_f32; n];
+    let primary_audible = audio_tracks.first().is_some_and(|track| {
+        let rms: Vec<f32> = track.iter().map(|b| b.rms_db).collect();
+        percentile(&rms, 0.95) >= MIN_AUDIBLE_TRACK_P95_DB
+    });
 
     for (track_idx, track) in audio_tracks.iter().enumerate() {
         let (t_audio_z, t_vocal_z, t_vad) = derive_audio_curves(track, n);
         for i in 0..n {
             if let Some(b) = track.get(i) {
                 max_rms_db[i] = max_rms_db[i].max(b.rms_db);
+                if track_idx == 0 {
+                    primary_rms_db[i] = b.rms_db;
+                }
             }
             if track_idx == 0 {
                 audio_z[i] = t_audio_z[i];
                 vocal_z[i] = t_vocal_z[i];
+            } else if primary_audible {
+                // Separate microphone track in 2-track recordings (e.g. Shadowplay
+                // game + mic): treat mic energy primarily as vocal reaction so
+                // casual callouts over silent game audio cannot impersonate combat.
+                audio_z[i] = audio_z[i].max(t_audio_z[i] * 0.25);
+                vocal_z[i] = vocal_z[i].max(t_vocal_z[i].max(t_audio_z[i] * 0.55));
             } else {
                 audio_z[i] = audio_z[i].max(t_audio_z[i] * 0.85);
                 vocal_z[i] = vocal_z[i].max(t_vocal_z[i]);
@@ -1825,17 +1843,22 @@ fn analyze_features_full(
 
     // 3b. Layer 2 YAMNet semantic audio curves (combat/impact, human reaction
     //     with 4.0 s delayed lookahead, and mundane ambient damping).
-    //     Gate YAMNet probabilities by relative loudness near the clip's own
-    //     p95 level so faint distant gunfire across the map cannot impersonate
-    //     close-quarters action while quietly recorded clips stay unaffected.
-    let clip_rms_p95 = percentile(&max_rms_db, 0.95);
+    //     Gate YAMNet probabilities by the primary track's own relative loudness
+    //     (since YAMNet classifies track 0) so a loud separate microphone track
+    //     cannot raise p95 and crush real in-game gunfire on track 0.
+    let yamnet_rms_db = if primary_audible {
+        &primary_rms_db
+    } else {
+        &max_rms_db
+    };
+    let clip_rms_p95 = percentile(yamnet_rms_db, 0.95);
     let mut ml_combat = vec![0.0_f32; n];
     let mut ml_reaction_near = vec![0.0_f32; n];
     let mut ml_mundane = vec![0.0_f32; n];
     if let Some(ym) = yamnet {
         let mut ml_reaction_gated = vec![0.0_f32; n];
         for i in 0..n {
-            let loud_gate = ((max_rms_db[i] - (clip_rms_p95 - 10.0)) / 7.0).clamp(0.0, 1.0);
+            let loud_gate = ((yamnet_rms_db[i] - (clip_rms_p95 - 10.0)) / 7.0).clamp(0.0, 1.0);
             ml_combat[i] = ym.combat_prob.get(i).copied().unwrap_or(0.0) * loud_gate;
             ml_reaction_gated[i] = ym.reaction_prob.get(i).copied().unwrap_or(0.0) * loud_gate;
             ml_mundane[i] = ym.mundane_prob.get(i).copied().unwrap_or(0.0);
@@ -1918,7 +1941,20 @@ fn analyze_features_full(
                 let synergy = (asig * vz).sqrt();
                 let audio_led = asig * live_video[i] * (0.58 + 0.42 * (vz / (vz + 0.65)));
                 let video_led = vz.min(asig * 0.85);
-                combined[i] = ((0.40 * synergy + 0.52 * audio_led + 0.08 * video_led) + ocr_boost)
+                // In tactical FPS games (e.g. Valorant/CS2), holding an angle
+                // during a gunfight has low camera pan (`vz` near 0) despite
+                // live video and high-confidence YAMNet gunfire/impact. Scale
+                // by the low-pan gap so steady-crosshair fights register cleanly
+                // without double-counting high-pan action.
+                let ml_live_boost = if yamnet.is_some() {
+                    let low_pan_gap = (1.0 - vz / 0.55).clamp(0.0, 1.0);
+                    0.55 * ml_combat[i] * live_video[i] * low_pan_gap
+                } else {
+                    0.0
+                };
+                combined[i] = ((0.40 * synergy + 0.52 * audio_led + 0.08 * video_led)
+                    + ocr_boost
+                    + ml_live_boost)
                     * ov_weight;
             }
         } else {
@@ -2165,7 +2201,14 @@ fn analyze_features_full(
             let strong_live_climax =
                 c.audio_evidence >= 1.05 && c.video_evidence >= 0.15 && c.live_video_ratio >= 0.85;
             let ocr_confirmed = c.ocr_peak >= 0.90 && c.live_video_ratio >= 0.80;
-            if !bimodal && !strong_visual_climax && !strong_live_climax && !ocr_confirmed {
+            let ml_confirmed =
+                c.yamnet_peak >= 0.65 && c.audio_evidence >= 0.85 && c.live_video_ratio >= 0.85;
+            if !bimodal
+                && !strong_visual_climax
+                && !strong_live_climax
+                && !ocr_confirmed
+                && !ml_confirmed
+            {
                 return Some("Activity lacked both audio and visual confirmation");
             }
         } else if c.peak < 1.35 || c.prominence < 0.50 || c.peak_prominence < 0.85 {
@@ -2212,7 +2255,7 @@ fn analyze_features_full(
             let ocr_secondary =
                 cand.ocr_peak >= 0.85 && cand.score >= (primary.score * 0.38).max(0.72);
             let ml_combat_secondary = cand.yamnet_peak >= 0.70
-                && cand.score >= (primary.score * 0.50).max(0.80)
+                && cand.score >= (primary.score * 0.48).max(0.80)
                 && cand.prominence >= 0.55
                 && cand.audio_evidence >= 1.05
                 && cand.video_evidence >= 0.65;
@@ -3469,6 +3512,67 @@ mod tests {
         assert!(
             primary.start <= 54.0,
             "Expected >= 3 s calm buildup before 57 s opening action: {primary:?}"
+        );
+    }
+
+    #[test]
+    fn secondary_mic_track_does_not_mask_primary_yamnet_or_fabricate_silent_combat() {
+        let n = 1200; // 120 s
+        let mut game_audio = calm_audio(n);
+        for b in &mut game_audio {
+            b.rms_db = -33.0;
+        }
+        let mut mic_audio = calm_audio(n);
+        for b in &mut mic_audio {
+            b.rms_db = -60.0;
+        }
+        let mut video = calm_video(n);
+        // 30..35 s: loud casual mic chatter (-10 dB) while game audio is quiet (-33 dB),
+        // with some camera movement. Must NOT outrank a real quieter-game tactical gunfight.
+        for i in 300..350 {
+            mic_audio[i].rms_db = -10.0;
+            mic_audio[i].flux = 0.28;
+            video[i].global_diff = 0.14;
+            video[i].local_action = 0.16;
+        }
+        // 85..91 s: real tactical FPS gunfight on quieter game audio (-22 dB, well below
+        // mic peak -10 dB but above game p95) with steady crosshair (live video, low pan)
+        // and strong YAMNet combat + mic reaction.
+        for i in 850..910 {
+            game_audio[i].rms_db = -22.0;
+            game_audio[i].flux = 0.24;
+            video[i].global_diff = 0.05;
+            video[i].local_action = 0.05;
+        }
+        for b in &mut mic_audio[900..930] {
+            b.rms_db = -12.0;
+            b.flux = 0.24;
+        }
+        let mut ym = crate::yamnet::YamnetTimeline {
+            combat_prob: vec![0.0; n],
+            reaction_prob: vec![0.0; n],
+            mundane_prob: vec![0.0; n],
+        };
+        for slot in &mut ym.combat_prob[850..910] {
+            *slot = 0.92;
+        }
+        let report = analyze_features_full(
+            &[game_audio, mic_audio],
+            &video,
+            None,
+            None,
+            Some(&ym),
+            0.0,
+            120.0,
+            fps30(),
+            false,
+        );
+        let primary = report
+            .suggestion
+            .expect("Expected real tactical fight highlight");
+        assert!(
+            primary.start >= 75.0 && primary.end >= 90.0,
+            "Real game gunfight with YAMNet should beat mic chatter over silent game audio: {primary:?}"
         );
     }
 }

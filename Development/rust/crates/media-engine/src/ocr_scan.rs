@@ -37,6 +37,8 @@ const NEGATIVE_OVERLAY_PHRASES: &[&str] = &[
     "FINDING NEXT MATCH",
     "SEARCHING FOR MATCH",
     "MATCHMAKING",
+    "BUY PHASE",
+    "COMBAT REPORT",
     "PLAY AGAIN",
     "RETURN TO LOBBY",
     "BACK TO LOBBY",
@@ -701,6 +703,12 @@ mod tests {
             }],
         );
         assert_eq!(corner_spec.negative_tag, Some("SPECTATING"));
+
+        // Post-round buy phase / combat report with "KILL +800" must be masked as negative.
+        let buy_phase = classify_ocr_text(148.0, "BUY PHASE COMBAT REPORT KILL +800");
+        assert_eq!(buy_phase.negative_tag, Some("BUY PHASE"));
+        assert!(buy_phase.strong_tags.is_empty());
+        assert!(buy_phase.medium_tags.is_empty());
     }
 
     #[test]
