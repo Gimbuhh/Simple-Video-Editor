@@ -157,7 +157,7 @@ impl EditorApp {
         self.exporting = true;
         self.progress = 0.0;
         self.cancel = uncancelled();
-        self.message = "Preparing clip export…".into();
+        self.set_message("Preparing clip export…");
         let tx = self.tx.clone();
         let cancel = self.cancel.clone();
         self.jobs.push(std::thread::spawn(move || {
@@ -513,7 +513,7 @@ impl EditorApp {
         self.progress = 0.0;
         self.cancel = uncancelled();
         let total = plan.len();
-        self.message = format!("Exporting clip 1 of {total}…");
+        self.set_message(format!("Exporting clip 1 of {total}…"));
         let tx = self.tx.clone();
         let cancel = self.cancel.clone();
         self.jobs.push(std::thread::spawn(move || {

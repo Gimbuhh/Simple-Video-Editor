@@ -100,6 +100,7 @@ impl EditorApp {
             .collect();
         match edit_audio(&mut self.editor, command) {
             Ok(()) => {
+                self.highlight.clear_history();
                 if new {
                     self.fit_timeline |= fit_added;
                     self.selected_audio = self

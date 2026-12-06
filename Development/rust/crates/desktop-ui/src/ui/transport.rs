@@ -1,10 +1,10 @@
 use super::*;
 
 impl EditorApp {
-    fn preview_key(
+    fn preview_content_key(
         &self,
         mapped: Option<(ClipId, SourceId, f64)>,
-        output: &OutputSettings,
+        project_output: &OutputSettings,
         hdr_preview: bool,
     ) -> String {
         let adjustment = mapped
@@ -34,10 +34,66 @@ impl EditorApp {
             mapped.map(|(_, source, _)| source),
             source,
             adjustment,
-            output,
+            project_output,
             self.library_preview,
             hdr_preview
         )
+    }
+    fn effective_preview_output(
+        &self,
+        mapped: Option<(ClipId, SourceId, f64)>,
+        rect: Rect,
+        scale: f32,
+        software: bool,
+        hdr_preview: bool,
+    ) -> OutputSettings {
+        let base = self.preview_output();
+        if !software
+            && let Some(tools) = &self.tools
+            && let Some((clip_id, source_id, _)) = mapped
+            && let Some(source) = self
+                .editor
+                .metadata()
+                .sources
+                .iter()
+                .find(|s| s.id == source_id)
+        {
+            let interpreted = source.interpreted(
+                self.editor
+                    .metadata()
+                    .interpretations
+                    .get(&source_id)
+                    .copied()
+                    .unwrap_or_default(),
+            );
+            let adjustment = self
+                .editor
+                .metadata()
+                .adjustments
+                .get(&clip_id)
+                .cloned()
+                .unwrap_or_default();
+            let mut check_output = base.clone();
+            if !hdr_preview {
+                check_output.profile = ColorProfile::Sdr;
+            }
+            // Native direct preview and adaptive HDR-to-SDR let mpv scale on the
+            // GPU to the child HWND size, so resizing never needs a filter reload.
+            if media_engine::direct_preview(&interpreted, &adjustment, &check_output)
+                || tools.native_hdr_sdr_preview(&interpreted, &adjustment, &check_output)
+            {
+                return base;
+            }
+        }
+        crate::playback::preview_output(base, rect.width() * scale, rect.height() * scale, software)
+    }
+    fn preview_key(
+        &self,
+        mapped: Option<(ClipId, SourceId, f64)>,
+        output: &OutputSettings,
+        hdr_preview: bool,
+    ) -> String {
+        self.preview_content_key(mapped, output, hdr_preview)
     }
     pub(super) fn preview(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
@@ -201,19 +257,23 @@ impl EditorApp {
                         preview_at(self.timeline(), self.editor.metadata(), self.playhead)
                     };
                     let has_source = mapped.is_some();
-                    let preview_output = crate::playback::preview_output(
-                        self.preview_output(),
-                        rect.width() * ctx.pixels_per_point(),
-                        rect.height() * ctx.pixels_per_point(),
-                        self.software_preview || status.software,
-                    );
                     let hdr_preview = self.hdr_preview
                         && self.editor.metadata().output.profile == ColorProfile::Hdr10
                         && !status.software
                         && status.display.as_ref().is_some_and(|d| d.hdr_active);
+                    let preview_output = self.effective_preview_output(
+                        mapped,
+                        rect,
+                        ctx.pixels_per_point(),
+                        self.software_preview || status.software,
+                        hdr_preview,
+                    );
                     let expected_key = self.preview_key(mapped, &preview_output, hdr_preview);
+                    let expected_content_key =
+                        self.preview_content_key(mapped, &self.preview_output(), hdr_preview);
                     let visible = has_source
-                        && status.presentation_key.as_ref() == Some(&expected_key)
+                        && (status.presentation_key.as_ref() == Some(&expected_key)
+                            || status.content_key.as_ref() == Some(&expected_content_key))
                         && status.error.is_none()
                         && self.startup_recovery.is_none();
                     let visible = visible
@@ -266,7 +326,8 @@ impl EditorApp {
                                 );
                             }
                         }
-                    } else if !visible && has_source && !ctx.is_popup_open() {
+                    } else if !visible && has_source && status.error.is_none() && !ctx.is_popup_open()
+                    {
                         ui.painter().text(
                             rect.center(),
                             Align2::CENTER_CENTER,
@@ -438,11 +499,11 @@ impl EditorApp {
             .as_ref()
             .and_then(|p| p.status().warning)
         {
-            self.message = warning;
+            self.set_message(warning);
         }
         if let Some(error) = self.audio_playback.as_ref().and_then(|p| p.status().error) {
             self.playing = false;
-            self.message = error;
+            self.set_message(error);
         }
         let elapsed = self.last_tick.elapsed().as_secs_f64().min(0.25);
         self.last_tick = Instant::now();
@@ -454,7 +515,7 @@ impl EditorApp {
         if let Some(error) = &status.error {
             self.stepping = None;
             self.playing = false;
-            self.message = error.clone();
+            self.set_message(error.clone());
         }
         if self
             .stepping
@@ -547,7 +608,7 @@ impl EditorApp {
         {
             self.settling = None;
             self.playing = false;
-            self.message = "Preview seek timed out · scrub again to retry".into();
+            self.set_message("Preview seek timed out · scrub again to retry");
         }
         let gap = !self.library_preview && self.timeline().source_at(self.playhead).is_none();
         if self.playing && (gap || status.ready && status.generation == self.generation) {
@@ -630,12 +691,14 @@ impl EditorApp {
             .get("preview")
             .copied()
             .unwrap_or(Rect::NOTHING);
-        let output = crate::playback::preview_output(
-            self.preview_output(),
-            rect.width() * ctx.pixels_per_point(),
-            rect.height() * ctx.pixels_per_point(),
+        let output = self.effective_preview_output(
+            mapped,
+            rect,
+            ctx.pixels_per_point(),
             self.software_preview || status.software,
+            hdr_preview,
         );
+        let content_key = self.preview_content_key(mapped, &self.preview_output(), hdr_preview);
         let key = self.preview_key(mapped, &output, hdr_preview);
         if self.request_key != key {
             if self
@@ -682,6 +745,7 @@ impl EditorApp {
             playback.submit(Request {
                 generation: self.generation,
                 presentation_key: self.request_key.clone(),
+                content_key,
                 source,
                 adjustment,
                 output,

@@ -116,6 +116,7 @@ pub struct EditorApp {
     exporting: bool,
     progress: f64,
     message: String,
+    message_expires_at: Option<Instant>,
     path: Option<PathBuf>,
     saved: SavedProject,
     dirty_cache: bool,
@@ -306,6 +307,7 @@ impl EditorApp {
             exporting: false,
             progress: 0.0,
             message: "Starting media tools…".into(),
+            message_expires_at: None,
             path: None,
             saved,
             dirty_cache: false,
@@ -377,6 +379,18 @@ impl EditorApp {
     pub(super) fn show_toast(&mut self, text: String) {
         self.toast = Some((text, Instant::now()));
     }
+    pub(super) fn set_message(&mut self, text: impl Into<String>) {
+        self.message = text.into();
+        self.message_expires_at = None;
+    }
+    pub(super) fn set_transient_message(&mut self, text: impl Into<String>, seconds: f64) {
+        self.message = text.into();
+        self.message_expires_at = Some(Instant::now() + Duration::from_secs_f64(seconds));
+    }
+    pub(super) fn clear_message(&mut self) {
+        self.message.clear();
+        self.message_expires_at = None;
+    }
     fn project_display_name(&self) -> String {
         if let Some(title) = self.editor.metadata().title.as_deref().map(str::trim)
             && !title.is_empty()
@@ -409,6 +423,15 @@ impl EditorApp {
         self.dirty_cache = SavedProject::capture(&self.editor) != self.saved;
     }
     fn history(&mut self, redo: bool) {
+        if if redo {
+            self.highlight.redo()
+        } else {
+            self.highlight.undo()
+        } {
+            self.playing = false;
+            self.seek_to_active_highlight();
+            return;
+        }
         let previous_sources = self.interpreted_sources();
         self.editor.metadata_mut().view = self.current_view();
         if if redo {
@@ -512,7 +535,7 @@ impl EditorApp {
             || platform_windows::confirm(self.owner, "Discard unsaved changes?", "Unsaved project")
     }
     fn fail(&mut self, message: impl ToString) {
-        self.message = message.to_string();
+        self.set_message(message.to_string());
     }
     fn clear_preview(&mut self) {
         drop(self.playback.take());
@@ -542,7 +565,7 @@ impl EditorApp {
         self.library_selected = None;
         self.library_preview = false;
         self.search.clear();
-        self.message.clear();
+        self.clear_message();
         self.request_key.clear();
         self.waveforms.clear();
         self.thumbnails.clear();
@@ -601,6 +624,7 @@ impl EditorApp {
         };
         match edit_project(&mut self.editor, command) {
             Ok(()) => {
+                self.highlight.clear_history();
                 self.playing = false;
                 self.scrub = None;
                 self.settling = None;
@@ -647,6 +671,8 @@ impl EditorApp {
                     metadata,
                 ) {
                     self.fail(e);
+                } else {
+                    self.highlight.clear_history();
                 }
                 self.request_key.clear();
             }
@@ -1082,7 +1108,7 @@ impl EditorApp {
         }
         self.busy = true;
         self.cancel = uncancelled();
-        self.message = "Reading recordings…".into();
+        self.set_message("Reading recordings…");
         let tx = self.tx.clone();
         let cancel = self.cancel.clone();
         let next = self
@@ -1133,7 +1159,7 @@ impl EditorApp {
         }
         self.busy = true;
         self.cancel = uncancelled();
-        self.message = "Opening project…".into();
+        self.set_message("Opening project…");
         let tx = self.tx.clone();
         let cancel = self.cancel.clone();
         let recovery = self.recovery.clone();
@@ -1235,7 +1261,7 @@ impl EditorApp {
         self.exporting = true;
         self.progress = 0.0;
         self.cancel = uncancelled();
-        self.message = "Preparing export…".into();
+        self.set_message("Preparing export…");
         let document = SavedProject::capture(&self.editor);
         let tx = self.tx.clone();
         let cancel = self.cancel.clone();
@@ -1327,12 +1353,12 @@ impl EditorApp {
                 Event::Missing(path, missing) => {
                     self.busy = false;
                     self.relink = Some((path, missing, Vec::new()));
-                    self.message = "Locate the missing recordings to open this project".into();
+                    self.set_message("Locate the missing recordings to open this project");
                 }
                 Event::Tools(result) => match result {
                     Ok(tools) => {
                         self.tools = Some(tools);
-                        self.message.clear();
+                        self.clear_message();
                         let queued = std::mem::take(&mut self.pending_incoming);
                         for request in queued {
                             self.spawn_incoming_clip_tab(request);
@@ -1410,11 +1436,11 @@ impl EditorApp {
                     if !self.background_launch {
                         self.start_waveforms();
                     }
-                    self.message = if errors.is_empty() {
-                        String::new()
+                    if errors.is_empty() {
+                        self.clear_message();
                     } else {
-                        errors.join("\n")
-                    };
+                        self.set_message(errors.join("\n"));
+                    }
                 }
                 Event::Opened(result) => {
                     self.busy = false;
@@ -1457,11 +1483,13 @@ impl EditorApp {
                                 self.library_selected = None;
                                 self.sync_selection();
                                 self.start_waveforms();
-                                self.message = if legacy {
-                                    "Legacy project opened · Save a new copy; 1.0.x cannot read 1.1 projects".into()
+                                if legacy {
+                                    self.set_message(
+                                        "Legacy project opened · Save a new copy; 1.0.x cannot read 1.1 projects",
+                                    );
                                 } else {
-                                    "Project opened".into()
-                                };
+                                    self.set_transient_message("Project opened", 3.5);
+                                }
                             }
                             Err(e) => self.open_failed(e),
                         },
@@ -1476,7 +1504,7 @@ impl EditorApp {
                             self.update_dirty();
                             self.path = Some(path);
                             self.recovery_saved = None;
-                            self.message = "Project saved".into();
+                            self.set_transient_message("Project saved", 3.5);
                         }
                         Err(e) => self.fail(e),
                     }
@@ -1487,7 +1515,7 @@ impl EditorApp {
                         && let Err(error) = result
                     {
                         self.recovery_saved = None;
-                        self.message = format!("Recovery save failed; retrying: {error}");
+                        self.set_message(format!("Recovery save failed; retrying: {error}"));
                     }
                 }
                 Event::Waveform(source, peaks) => {
@@ -1511,28 +1539,34 @@ impl EditorApp {
                     self.busy = false;
                     match result {
                         Ok((files, bytes)) => {
-                            self.message = format!(
-                                "Cleared {files} cached previews · {:.1} MB",
-                                bytes as f64 / 1048576.0
-                            )
+                            self.set_transient_message(
+                                format!(
+                                    "Cleared {files} cached previews · {:.1} MB",
+                                    bytes as f64 / 1048576.0
+                                ),
+                                4.5,
+                            );
                         }
                         Err(e) => self.fail(e),
                     }
                 }
                 Event::Progress(progress, message) => {
                     self.progress = progress;
-                    self.message = message;
+                    self.set_message(message);
                 }
                 Event::Exported(result) => {
                     self.busy = false;
                     self.exporting = false;
                     match result {
                         Ok((path, gpu)) => {
-                            self.message = format!(
-                                "Exported {} · {}",
-                                path.display(),
-                                if gpu { "NVIDIA" } else { "CPU" }
-                            )
+                            self.set_transient_message(
+                                format!(
+                                    "Exported {} · {}",
+                                    path.display(),
+                                    if gpu { "NVIDIA" } else { "CPU" }
+                                ),
+                                6.0,
+                            );
                         }
                         Err(e) => self.fail(e),
                     }
@@ -1548,7 +1582,7 @@ impl EditorApp {
                                 dir.display(),
                                 if gpu { "NVIDIA" } else { "CPU" }
                             );
-                            self.message = msg;
+                            self.set_transient_message(msg, 6.0);
                             self.show_toast(format!("Exported {count} clip{plural} separately"));
                         }
                         Err(e) => self.fail(e),
@@ -2105,7 +2139,7 @@ impl eframe::App for EditorApp {
         if ctx.input(|i| i.viewport().close_requested()) && !self.close_approved {
             if self.busy {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.message = "Cancel the active operation before closing".into();
+                self.set_transient_message("Cancel the active operation before closing", 3.5);
             } else if self.discard_all_tabs() {
                 if !self.background_launch
                     && let Some(path) = &self.window_state_path

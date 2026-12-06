@@ -359,6 +359,17 @@ impl EditorApp {
                     Stroke::new(1.0, theme::BORDER),
                 );
             });
+        if !self.busy
+            && !self.exporting
+            && let Some(deadline) = self.message_expires_at
+        {
+            let now = Instant::now();
+            if now >= deadline {
+                self.clear_message();
+            } else {
+                ctx.request_repaint_after(deadline.saturating_duration_since(now));
+            }
+        }
         let audio_warning = self
             .playback
             .as_ref()

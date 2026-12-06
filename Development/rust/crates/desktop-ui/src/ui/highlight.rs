@@ -98,6 +98,32 @@ impl ActiveHighlight {
         &mut self.items[idx]
     }
 
+    /// Removes a single highlight by index, keeping `selected` pointed at the
+    /// same highlight when removing another item, or advancing to a neighbor
+    /// when removing the active one. Returns `None` if `index` is out of range,
+    /// `Some((remaining > 0, removed_selected))` otherwise.
+    pub fn remove_at(&mut self, index: usize) -> Option<(bool, bool)> {
+        if index >= self.items.len() {
+            return None;
+        }
+        let removed_selected = index == self.selected;
+        self.items.remove(index);
+        if self.items.is_empty() {
+            self.selected = 0;
+            self.drag = None;
+            return Some((false, removed_selected));
+        }
+        if index < self.selected {
+            self.selected -= 1;
+        } else if self.selected >= self.items.len() {
+            self.selected = self.items.len() - 1;
+        }
+        if removed_selected {
+            self.drag = None;
+        }
+        Some((true, removed_selected))
+    }
+
     pub fn start(&self) -> f64 {
         self.current().start
     }
@@ -113,19 +139,83 @@ pub(super) struct HighlightState {
     pub active: Option<ActiveHighlight>,
     pub preview_end: Option<f64>,
     pub next_job: u64,
+    pub undo_stack: Vec<Option<ActiveHighlight>>,
+    pub redo_stack: Vec<Option<ActiveHighlight>>,
 }
 
 impl HighlightState {
+    const MAX_HISTORY: usize = 32;
+
     pub fn cancel_pending(&mut self) {
         if let Some(pending) = self.pending.take() {
             pending.cancel.store(true, Ordering::Release);
         }
     }
 
+    pub fn clear_history(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    pub fn push_undo(&mut self) {
+        let mut snapshot = self.active.clone();
+        if let Some(active) = &mut snapshot {
+            active.drag = None;
+        }
+        self.undo_stack.push(snapshot);
+        if self.undo_stack.len() > Self::MAX_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(previous) = self.undo_stack.pop() else {
+            return false;
+        };
+        let mut current = self.active.take();
+        if let Some(active) = &mut current {
+            active.drag = None;
+        }
+        self.redo_stack.push(current);
+        if self.redo_stack.len() > Self::MAX_HISTORY {
+            self.redo_stack.remove(0);
+        }
+        self.active = previous;
+        self.preview_end = None;
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let mut current = self.active.take();
+        if let Some(active) = &mut current {
+            active.drag = None;
+        }
+        self.undo_stack.push(current);
+        if self.undo_stack.len() > Self::MAX_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.active = next;
+        self.preview_end = None;
+        true
+    }
+
     pub fn clear(&mut self) {
         self.cancel_pending();
         self.active = None;
         self.preview_end = None;
+        self.clear_history();
     }
 }
 
@@ -208,7 +298,7 @@ impl EditorApp {
             return;
         };
         if clip.duration() < 15.0 {
-            self.message = "Section is too short for a highlight suggestion".into();
+            self.set_transient_message("Section is too short for a highlight suggestion", 4.0);
             return;
         }
 
@@ -301,7 +391,7 @@ impl EditorApp {
                     if auto_apply {
                         self.accept_highlight();
                     } else {
-                        self.message.clear();
+                        self.clear_message();
                         if let Some(clip) = self
                             .editor
                             .timeline()
@@ -331,29 +421,27 @@ impl EditorApp {
                         }
                     }
                 } else {
-                    self.message = "No clear highlight found".into();
+                    self.set_transient_message("No clear highlight found", 4.0);
                     self.show_toast("No clear highlight found in this section".into());
                 }
             }
             Err(err) => {
                 if err != "Operation canceled" {
-                    self.message = format!("Highlight analysis failed: {err}");
+                    self.set_message(format!("Highlight analysis failed: {err}"));
                 }
             }
         }
     }
 
-    pub(super) fn select_highlight_index(&mut self, index: usize) {
-        let Some(active) = self.highlight.active.as_mut() else {
+    pub(super) fn seek_to_active_highlight(&mut self) {
+        let Some((clip_id, start)) = self
+            .highlight
+            .active
+            .as_ref()
+            .map(|active| (active.clip_id, active.start()))
+        else {
             return;
         };
-        if index >= active.items.len() {
-            return;
-        }
-        active.selected = index;
-        active.drag = None;
-        let clip_id = active.clip_id;
-        let start = active.start();
         self.highlight.preview_end = None;
         self.playing = false;
         self.library_preview = false;
@@ -371,26 +459,47 @@ impl EditorApp {
         }
     }
 
+    pub(super) fn select_highlight_index(&mut self, index: usize) {
+        let Some(active) = self.highlight.active.as_mut() else {
+            return;
+        };
+        if index >= active.items.len() {
+            return;
+        }
+        active.selected = index;
+        active.drag = None;
+        self.seek_to_active_highlight();
+    }
+
     pub(super) fn sync_highlight_validity(&mut self) {
-        if let Some(active) = &self.highlight.active {
-            let valid = self.editor.timeline().clips().iter().any(|c| {
+        let clips = self.editor.timeline().clips();
+        let clip_matches = |active: &ActiveHighlight| {
+            clips.iter().any(|c| {
                 c.id == active.clip_id
                     && c.source == active.source_id
                     && (c.source_in - active.clip_in).abs() < 1e-6
                     && (c.source_out - active.clip_out).abs() < 1e-6
-            });
-            if !valid {
-                self.highlight.active = None;
-                self.highlight.preview_end = None;
-            }
+            })
+        };
+        if let Some(active) = &self.highlight.active
+            && !clip_matches(active)
+        {
+            self.highlight.active = None;
+            self.highlight.preview_end = None;
+            self.highlight.clear_history();
+        }
+        if self
+            .highlight
+            .undo_stack
+            .iter()
+            .chain(self.highlight.redo_stack.iter())
+            .flatten()
+            .any(|active| !clip_matches(active))
+        {
+            self.highlight.clear_history();
         }
         if let Some(pending) = &self.highlight.pending
-            && !self
-                .editor
-                .timeline()
-                .clips()
-                .iter()
-                .any(|c| c.id == pending.clip_id)
+            && !clips.iter().any(|c| c.id == pending.clip_id)
         {
             self.highlight.cancel_pending();
         }
@@ -426,6 +535,7 @@ impl EditorApp {
             return;
         };
         self.highlight.preview_end = None;
+        self.highlight.clear_history();
         let Some(clip) = self
             .editor
             .timeline()
@@ -471,7 +581,7 @@ impl EditorApp {
             }
         }
         let trimmed_dur = (end - start).max(0.0);
-        self.message.clear();
+        self.clear_message();
         self.show_toast(format!(
             "Trimmed to highlight ({trimmed_dur:.1}s) · Ctrl+Z to undo"
         ));
@@ -482,6 +592,7 @@ impl EditorApp {
             return;
         };
         self.highlight.preview_end = None;
+        self.highlight.clear_history();
         if active.items.len() <= 1 {
             self.highlight.active = Some(active);
             self.accept_highlight();
@@ -613,7 +724,7 @@ impl EditorApp {
                 self.update_dirty();
                 self.request_key.clear();
                 self.seek(clip.timeline_start);
-                self.message.clear();
+                self.clear_message();
                 self.show_toast(format!(
                     "Kept {keep_count} highlight clips · Ctrl+Z to undo"
                 ));
@@ -625,7 +736,41 @@ impl EditorApp {
     }
 
     pub(super) fn dismiss_highlight(&mut self) {
-        self.highlight.clear();
+        if self.highlight.active.is_some() {
+            self.highlight.push_undo();
+            self.highlight.active = None;
+            self.highlight.preview_end = None;
+        } else {
+            self.highlight.cancel_pending();
+        }
+    }
+
+    pub(super) fn dismiss_highlight_at(&mut self, index: usize) {
+        if self
+            .highlight
+            .active
+            .as_ref()
+            .is_none_or(|active| index >= active.items.len())
+        {
+            return;
+        }
+        self.highlight.push_undo();
+        let Some((still_has_items, removed_selected)) = self
+            .highlight
+            .active
+            .as_mut()
+            .and_then(|active| active.remove_at(index))
+        else {
+            return;
+        };
+        if !still_has_items {
+            self.highlight.active = None;
+            self.highlight.preview_end = None;
+            return;
+        }
+        if removed_selected {
+            self.seek_to_active_highlight();
+        }
     }
 
     pub(super) fn highlight_toolbar_controls(&mut self, ui: &mut egui::Ui) {
@@ -634,6 +779,7 @@ impl EditorApp {
         self.controls.remove("highlight-preview");
         self.controls.remove("highlight-accept");
         self.controls.remove("highlight-keep-all");
+        self.controls.remove("highlight-skip");
         self.controls.remove("highlight-dismiss");
 
         if self.highlight.pending.is_some() {
@@ -710,6 +856,7 @@ impl EditorApp {
 
             let mut do_prev = false;
             let mut do_next = false;
+            let mut do_skip = false;
             let mut do_preview = false;
             let mut do_accept = false;
             let mut do_keep_all = false;
@@ -773,6 +920,24 @@ impl EditorApp {
                             {
                                 do_next = true;
                             }
+                            let skip = theme::studio_button(
+                                ui,
+                                theme::ButtonTone::Ghost,
+                                None,
+                                None,
+                                "Skip",
+                                Vec2::new(38.0, 21.0),
+                                21.0,
+                            )
+                            .on_hover_text(format!(
+                                "Dismiss highlight #{} (keeps the remaining {})",
+                                selected + 1,
+                                count - 1
+                            ));
+                            self.controls.insert("highlight-skip", skip.rect);
+                            if skip.clicked() {
+                                do_skip = true;
+                            }
                         }
 
                         let preview = theme::studio_button(
@@ -829,10 +994,15 @@ impl EditorApp {
                             }
                         }
 
+                        let dismiss_tip = if count > 1 {
+                            "Dismiss all suggestions (Esc)"
+                        } else {
+                            "Dismiss suggestion (Esc)"
+                        };
                         let dismiss = theme::icon_button(
                             ui,
                             icons::Icon::Close,
-                            "Dismiss suggestions (Esc)",
+                            dismiss_tip,
                             theme::ButtonTone::Ghost,
                             21.0,
                         );
@@ -852,6 +1022,8 @@ impl EditorApp {
                 self.select_highlight_index(next);
             } else if do_next {
                 self.select_highlight_index((selected + 1) % count);
+            } else if do_skip {
+                self.dismiss_highlight_at(selected);
             } else if do_preview {
                 self.preview_highlight();
             } else if do_accept {
@@ -1047,6 +1219,8 @@ impl EditorApp {
         // so all detected moments are immediately visible on the timeline.
         let mut handled_pointer = false;
         let mut switch_to: Option<usize> = None;
+        let mut dismiss_idx: Option<usize> = None;
+        let mut dismiss_all = false;
         for (idx, item) in active.items.iter().enumerate() {
             if idx == active.selected {
                 continue;
@@ -1059,6 +1233,46 @@ impl EditorApp {
                 Pos2::new(s_left, linked.top()),
                 Pos2::new(s_right, linked.bottom()),
             );
+            let show_badge = s_rect.width() >= 28.0;
+            let show_close = active.items.len() > 1 && s_rect.width() >= 44.0;
+            let badge_x = s_rect.left() + 5.0;
+            let badge_y = if badge_x < video.left() + 230.0 {
+                if !separated {
+                    audio.top() + 4.0
+                } else {
+                    video.top() + 23.0
+                }
+            } else {
+                s_rect.top() + 5.0
+            };
+            let badge_w = if show_close { 36.0 } else { 22.0 };
+            let badge_rect =
+                Rect::from_min_size(Pos2::new(badge_x, badge_y), Vec2::new(badge_w, 16.0));
+            let close_rect = Rect::from_min_max(
+                Pos2::new(badge_rect.right() - 15.0, badge_rect.top()),
+                badge_rect.max,
+            );
+            let mut close_hovered = false;
+            let mut close_clicked = false;
+            if show_close {
+                let close_resp = ui
+                    .interact(
+                        close_rect.intersect(visible),
+                        ui.id().with(("hl-alt-close", clip.id.0, idx)),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("Dismiss highlight #{}", idx + 1));
+                close_hovered = close_resp.hovered();
+                if close_hovered {
+                    handled_pointer = true;
+                }
+                if close_resp.clicked() {
+                    dismiss_idx = Some(idx);
+                    close_clicked = true;
+                    handled_pointer = true;
+                }
+            }
             let resp = ui
                 .interact(
                     s_rect.intersect(visible),
@@ -1067,14 +1281,43 @@ impl EditorApp {
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!(
-                    "Highlight #{} ({} – {}, {:.1}s) — click to select",
+                    "Highlight #{} ({} – {}, {:.1}s) — click to select · right-click or middle-click to dismiss",
                     idx + 1,
                     time(item.start),
                     time(item.end),
                     (item.end - item.start).max(0.0),
                 ));
-            let hover_alpha = if resp.hovered() { 0.24 } else { 0.14 };
-            let stroke_alpha = if resp.hovered() { 0.90 } else { 0.58 };
+            if resp.secondary_clicked() {
+                handled_pointer = true;
+            }
+            resp.context_menu(|ui| {
+                ui.set_min_width(172.0);
+                if theme::menu_item(ui, &format!("Select highlight #{}", idx + 1)).clicked() {
+                    switch_to = Some(idx);
+                    ui.close();
+                }
+                if theme::menu_item(ui, &format!("Dismiss highlight #{}", idx + 1)).clicked() {
+                    dismiss_idx = Some(idx);
+                    ui.close();
+                }
+                if active.items.len() > 1 {
+                    ui.separator();
+                    if theme::menu_item(ui, "Dismiss all highlights").clicked() {
+                        dismiss_all = true;
+                        ui.close();
+                    }
+                }
+            });
+            let hover_alpha = if resp.hovered() && !close_hovered {
+                0.24
+            } else {
+                0.14
+            };
+            let stroke_alpha = if resp.hovered() && !close_hovered {
+                0.90
+            } else {
+                0.58
+            };
             let alt_color = if item.is_adjusted() {
                 theme::ACCENT
             } else {
@@ -1091,36 +1334,40 @@ impl EditorApp {
                 Stroke::new(1.5, alt_color.gamma_multiply(stroke_alpha * reveal_t)),
                 egui::StrokeKind::Inside,
             );
-            if s_rect.width() >= 28.0 {
-                let badge_x = s_rect.left() + 5.0;
-                let badge_y = if badge_x < video.left() + 230.0 {
-                    if !separated {
-                        audio.top() + 4.0
-                    } else {
-                        video.top() + 23.0
-                    }
-                } else {
-                    s_rect.top() + 5.0
-                };
-                let badge_rect =
-                    Rect::from_min_size(Pos2::new(badge_x, badge_y), Vec2::new(22.0, 16.0));
+            if show_badge {
                 cp.rect_filled(
                     badge_rect,
                     4.0,
                     Color32::from_rgba_unmultiplied(17, 19, 25, 220),
                 );
+                let label_center = if show_close {
+                    Pos2::new(badge_rect.left() + 11.0, badge_rect.center().y)
+                } else {
+                    badge_rect.center()
+                };
                 cp.text(
-                    badge_rect.center(),
+                    label_center,
                     Align2::CENTER_CENTER,
                     format!("#{}", idx + 1),
                     FontId::monospace(10.0),
                     alt_color,
                 );
+                if show_close {
+                    let x_color = if close_hovered {
+                        Color32::from_rgb(248, 113, 113)
+                    } else {
+                        theme::SECONDARY
+                    };
+                    icons::paint(&cp, close_rect.center(), 7.5, icons::Icon::Close, x_color);
+                }
             }
             if resp.hovered() {
                 handled_pointer = true;
             }
-            if resp.clicked() {
+            if !close_clicked && resp.middle_clicked() {
+                dismiss_idx = Some(idx);
+                handled_pointer = true;
+            } else if !close_clicked && resp.clicked() {
                 switch_to = Some(idx);
                 handled_pointer = true;
             }
@@ -1221,6 +1468,7 @@ impl EditorApp {
             egui::StrokeKind::Inside,
         );
         if active.items.len() > 1 && kept.width() >= 42.0 {
+            let show_close = kept.width() >= 58.0;
             let badge_x = kept.left() + 12.0;
             let badge_y = if badge_x < video.left() + 230.0 {
                 if !separated {
@@ -1231,20 +1479,57 @@ impl EditorApp {
             } else {
                 kept.top() + 5.0
             };
+            let badge_w = if show_close { 36.0 } else { 22.0 };
             let badge_rect =
-                Rect::from_min_size(Pos2::new(badge_x, badge_y), Vec2::new(22.0, 16.0));
+                Rect::from_min_size(Pos2::new(badge_x, badge_y), Vec2::new(badge_w, 16.0));
+            let close_rect = Rect::from_min_max(
+                Pos2::new(badge_rect.right() - 15.0, badge_rect.top()),
+                badge_rect.max,
+            );
+            let mut close_hovered = false;
+            if show_close {
+                let close_resp = ui
+                    .interact(
+                        close_rect.intersect(visible),
+                        ui.id().with(("hl-active-close", clip.id.0)),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("Dismiss highlight #{}", active.selected + 1));
+                close_hovered = close_resp.hovered();
+                if close_hovered {
+                    handled_pointer = true;
+                }
+                if close_resp.clicked() {
+                    dismiss_idx = Some(active.selected);
+                    handled_pointer = true;
+                }
+            }
             cp.rect_filled(
                 badge_rect,
                 4.0,
                 Color32::from_rgba_unmultiplied(17, 19, 25, 232),
             );
+            let label_center = if show_close {
+                Pos2::new(badge_rect.left() + 11.0, badge_rect.center().y)
+            } else {
+                badge_rect.center()
+            };
             cp.text(
-                badge_rect.center(),
+                label_center,
                 Align2::CENTER_CENTER,
                 format!("#{}", active.selected + 1),
                 FontId::monospace(10.0),
                 frame_color,
             );
+            if show_close {
+                let x_color = if close_hovered {
+                    Color32::from_rgb(248, 113, 113)
+                } else {
+                    theme::SECONDARY
+                };
+                icons::paint(&cp, close_rect.center(), 7.5, icons::Icon::Close, x_color);
+            }
         }
 
         let frame_step = source
@@ -1287,10 +1572,11 @@ impl EditorApp {
                 handled_pointer = true;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
-            if resp.drag_started()
-                && let Some(state) = &mut self.highlight.active
-            {
-                state.drag = Some(edge);
+            if resp.drag_started() && self.highlight.active.is_some() {
+                self.highlight.push_undo();
+                if let Some(state) = &mut self.highlight.active {
+                    state.drag = Some(edge);
+                }
                 self.playing = false;
                 self.highlight.preview_end = None;
                 self.library_preview = false;
@@ -1371,10 +1657,111 @@ impl EditorApp {
             );
         }
 
-        if let Some(idx) = switch_to {
+        if dismiss_all {
+            self.dismiss_highlight();
+        } else if let Some(idx) = dismiss_idx {
+            self.dismiss_highlight_at(idx);
+        } else if let Some(idx) = switch_to {
             self.select_highlight_index(idx);
         }
 
         handled_pointer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_active(selected: usize) -> ActiveHighlight {
+        ActiveHighlight {
+            clip_id: ClipId(1),
+            source_id: SourceId(1),
+            clip_in: 0.0,
+            clip_out: 180.0,
+            items: vec![
+                HighlightRange {
+                    orig_start: 10.0,
+                    orig_end: 25.0,
+                    start: 10.0,
+                    end: 25.0,
+                },
+                HighlightRange {
+                    orig_start: 60.0,
+                    orig_end: 80.0,
+                    start: 60.0,
+                    end: 80.0,
+                },
+                HighlightRange {
+                    orig_start: 120.0,
+                    orig_end: 140.0,
+                    start: 120.0,
+                    end: 140.0,
+                },
+            ],
+            selected,
+            activity_curve: Arc::from([]),
+            drag: None,
+        }
+    }
+
+    #[test]
+    fn individual_highlight_dismissal_preserves_focus_and_clears_when_empty() {
+        // Removing an earlier item keeps focus on the same selected highlight.
+        let mut active = sample_active(2);
+        assert_eq!(active.remove_at(0), Some((true, false)));
+        assert_eq!(active.items.len(), 2);
+        assert_eq!(active.selected, 1);
+        assert_eq!(active.start(), 120.0);
+
+        // Removing the last (active) item moves focus to the previous remaining item.
+        assert_eq!(active.remove_at(1), Some((true, true)));
+        assert_eq!(active.items.len(), 1);
+        assert_eq!(active.selected, 0);
+        assert_eq!(active.start(), 60.0);
+
+        // Removing the final item signals the overlay should clear completely.
+        assert_eq!(active.remove_at(0), Some((false, true)));
+        assert!(active.items.is_empty());
+        assert_eq!(active.remove_at(0), None);
+    }
+
+    #[test]
+    fn highlight_state_undo_and_redo_restore_dismissals_and_handle_edits() {
+        let mut state = HighlightState {
+            active: Some(sample_active(1)),
+            ..Default::default()
+        };
+        assert!(!state.can_undo());
+        assert!(!state.can_redo());
+
+        // Dismiss #1 (index 0), then dismiss all.
+        state.push_undo();
+        state.active.as_mut().unwrap().remove_at(0);
+        assert_eq!(state.active.as_ref().unwrap().items.len(), 2);
+
+        state.push_undo();
+        state.active = None;
+        assert!(state.active.is_none());
+        assert!(state.can_undo());
+
+        // First Ctrl+Z brings back the 2 remaining highlights.
+        assert!(state.undo());
+        assert_eq!(state.active.as_ref().unwrap().items.len(), 2);
+        assert!(state.can_redo());
+
+        // Second Ctrl+Z brings back all 3 highlights.
+        assert!(state.undo());
+        assert_eq!(state.active.as_ref().unwrap().items.len(), 3);
+        assert!(!state.can_undo());
+
+        // Ctrl+Y reapplies the first dismissal.
+        assert!(state.redo());
+        assert_eq!(state.active.as_ref().unwrap().items.len(), 2);
+
+        // Clearing history resets both stacks (e.g. after a real timeline edit).
+        state.clear_history();
+        assert!(!state.can_undo());
+        assert!(!state.can_redo());
     }
 }

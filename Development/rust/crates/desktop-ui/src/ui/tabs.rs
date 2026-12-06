@@ -186,6 +186,7 @@ impl EditorApp {
         self.preview_texture = None;
         self.editing_title = None;
         self.title_focus_pending = false;
+        self.message_expires_at = None;
     }
 
     pub(super) fn switch_to_tab(&mut self, target_id: u64) {
@@ -392,7 +393,7 @@ impl EditorApp {
             }
             Err(error) => {
                 if error != "Operation canceled" {
-                    self.message = format!("Quick-clip import failed: {error}");
+                    self.set_message(format!("Quick-clip import failed: {error}"));
                 }
             }
         }

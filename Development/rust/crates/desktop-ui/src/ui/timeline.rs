@@ -53,15 +53,18 @@ impl EditorApp {
                                 return;
                             }
                             let undo = ui
-                                .add_enabled_ui(self.editor.can_undo(), |ui| {
-                                    theme::icon_button(
-                                        ui,
-                                        icons::Icon::Undo,
-                                        "Undo (Ctrl+Z)",
-                                        theme::ButtonTone::Ghost,
-                                        27.0,
-                                    )
-                                })
+                                .add_enabled_ui(
+                                    self.highlight.can_undo() || self.editor.can_undo(),
+                                    |ui| {
+                                        theme::icon_button(
+                                            ui,
+                                            icons::Icon::Undo,
+                                            "Undo (Ctrl+Z)",
+                                            theme::ButtonTone::Ghost,
+                                            27.0,
+                                        )
+                                    },
+                                )
                                 .inner;
                             self.controls.insert("undo", undo.rect);
                             if undo.clicked() {
@@ -69,15 +72,18 @@ impl EditorApp {
                                 self.request_key.clear();
                             }
                             if ui
-                                .add_enabled_ui(self.editor.can_redo(), |ui| {
-                                    theme::icon_button(
-                                        ui,
-                                        icons::Icon::Redo,
-                                        "Redo (Ctrl+Y)",
-                                        theme::ButtonTone::Ghost,
-                                        27.0,
-                                    )
-                                })
+                                .add_enabled_ui(
+                                    self.highlight.can_redo() || self.editor.can_redo(),
+                                    |ui| {
+                                        theme::icon_button(
+                                            ui,
+                                            icons::Icon::Redo,
+                                            "Redo (Ctrl+Y)",
+                                            theme::ButtonTone::Ghost,
+                                            27.0,
+                                        )
+                                    },
+                                )
                                 .inner
                                 .clicked()
                             {
@@ -195,13 +201,13 @@ impl EditorApp {
                         });
                         ui.add_space(6.0);
                         let fit = std::mem::take(&mut self.fit_timeline);
+                        let viewport_width = ui.available_width();
+                        let timeline_duration = self.editor.metadata().duration(self.timeline());
+                        let minimum_zoom =
+                            timeline_fit_zoom(viewport_width, timeline_duration).min(0.05);
                         if fit {
-                            self.zoom = timeline_fit_zoom(
-                                ui.available_width(),
-                                self.editor.metadata().duration(self.timeline()),
-                            );
+                            self.zoom = timeline_fit_zoom(viewport_width, timeline_duration);
                         }
-                        let zoom = self.zoom;
                         let dragged_duration = egui::DragAndDrop::payload::<SourceId>(ctx)
                             .and_then(|id| {
                                 self.editor
@@ -212,18 +218,77 @@ impl EditorApp {
                                     .map(|s| s.duration)
                             })
                             .unwrap_or(0.0);
-                        let duration = (self.editor.metadata().duration(self.timeline())
-                            + dragged_duration)
-                            .max(5.0);
-                        let width = (duration as f32 * zoom + 100.0).max(ui.available_width());
+                        let duration = (timeline_duration + dragged_duration).max(5.0);
                         let height = (ui.available_height() - 2.0).max(146.0);
+                        let scroll_id = ui.make_persistent_id(egui::Id::new("timeline-scroll"));
                         if fit {
                             // Reset pan and momentum, not just zoom, after fitting.
-                            egui::scroll_area::State::default().store(
-                                ctx,
-                                ui.make_persistent_id(egui::Id::new("timeline-scroll")),
+                            egui::scroll_area::State::default().store(ctx, scroll_id);
+                        } else if !ctx.is_popup_open()
+                            && !self.quick_clip.open
+                            && !self.batch_export.open
+                        {
+                            let viewport_rect = Rect::from_min_size(
+                                ui.cursor().min,
+                                Vec2::new(viewport_width, height),
                             );
+                            if let Some(pointer) = ctx
+                                .input(|i| i.pointer.hover_pos())
+                                .filter(|p| viewport_rect.contains(*p))
+                            {
+                                let zoom_factor = ctx.input_mut(|i| {
+                                    let ctrl = i.modifiers.ctrl || i.modifiers.command;
+                                    let z = i.zoom_delta();
+                                    let factor = if (z - 1.0).abs() > 0.001 {
+                                        i.smooth_scroll_delta = Vec2::ZERO;
+                                        i.raw_scroll_delta = Vec2::ZERO;
+                                        Some(z)
+                                    } else if ctrl && i.smooth_scroll_delta.y.abs() > 0.01 {
+                                        let f = 1.0025_f32.powf(i.smooth_scroll_delta.y);
+                                        i.smooth_scroll_delta = Vec2::ZERO;
+                                        i.raw_scroll_delta = Vec2::ZERO;
+                                        Some(f)
+                                    } else {
+                                        None
+                                    };
+                                    if factor.is_none()
+                                        && !ctrl
+                                        && i.smooth_scroll_delta.y.abs() > 0.01
+                                        && i.smooth_scroll_delta.x.abs()
+                                            < i.smooth_scroll_delta.y.abs()
+                                    {
+                                        // Plain vertical scroll wheel pans the horizontal timeline.
+                                        i.smooth_scroll_delta.x += i.smooth_scroll_delta.y;
+                                        i.smooth_scroll_delta.y = 0.0;
+                                        i.raw_scroll_delta.x += i.raw_scroll_delta.y;
+                                        i.raw_scroll_delta.y = 0.0;
+                                    }
+                                    factor
+                                });
+                                if let Some(factor) = zoom_factor {
+                                    let old_zoom = self.zoom;
+                                    let new_zoom = (old_zoom * factor).clamp(minimum_zoom, 500.0);
+                                    if (new_zoom - old_zoom).abs() > 1e-4 {
+                                        let mut state =
+                                            egui::scroll_area::State::load(ctx, scroll_id)
+                                                .unwrap_or_default();
+                                        let cursor_local_x = pointer.x - viewport_rect.left();
+                                        state.offset.x = zoom_anchored_scroll_x(
+                                            state.offset.x,
+                                            cursor_local_x,
+                                            old_zoom,
+                                            new_zoom,
+                                            viewport_width,
+                                            duration,
+                                        );
+                                        state.store(ctx, scroll_id);
+                                        self.zoom = new_zoom;
+                                    }
+                                }
+                            }
                         }
+                        let zoom = self.zoom;
+                        let width = (duration as f32 * zoom + 100.0).max(viewport_width);
                         egui::ScrollArea::horizontal()
                             .id_salt("timeline-scroll")
                             .show(ui, |ui| {
@@ -751,6 +816,40 @@ impl EditorApp {
                                     menu.show(|ui| {
                                         self.selected_audio = None;
                                         self.selected = Some(clip.id);
+                                        if let Some(hl_info) = self
+                                            .highlight
+                                            .active
+                                            .as_ref()
+                                            .filter(|a| a.clip_id == clip.id)
+                                            .map(|a| (a.selected, a.items.len()))
+                                        {
+                                            let (sel_idx, hl_count) = hl_info;
+                                            if hl_count > 1
+                                                && ui
+                                                    .button(format!(
+                                                        "Dismiss highlight #{}",
+                                                        sel_idx + 1
+                                                    ))
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .clicked()
+                                            {
+                                                self.dismiss_highlight_at(sel_idx);
+                                                ui.close();
+                                            }
+                                            if ui
+                                                .button(if hl_count > 1 {
+                                                    "Dismiss all highlights"
+                                                } else {
+                                                    "Dismiss highlight"
+                                                })
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                self.dismiss_highlight();
+                                                ui.close();
+                                            }
+                                            ui.separator();
+                                        }
                                         self.clip_edit_menu(ui);
                                         let can_suggest = !self.busy
                                             && self.tools.is_some()
@@ -1114,6 +1213,23 @@ fn ruler_time(seconds: f64, step: f32) -> String {
     }
 }
 
+fn zoom_anchored_scroll_x(
+    old_scroll_x: f32,
+    cursor_local_x: f32,
+    old_zoom: f32,
+    new_zoom: f32,
+    viewport_width: f32,
+    content_duration: f64,
+) -> f32 {
+    const TRACK_GUTTER: f32 = 65.0;
+    let anchor_time =
+        ((old_scroll_x + cursor_local_x - TRACK_GUTTER) / old_zoom.max(1e-4)).max(0.0);
+    let new_content_x = TRACK_GUTTER + anchor_time * new_zoom;
+    let new_width = (content_duration as f32 * new_zoom + 100.0).max(viewport_width);
+    let max_scroll = (new_width - viewport_width).max(0.0);
+    (new_content_x - cursor_local_x).clamp(0.0, max_scroll)
+}
+
 #[cfg(test)]
 mod timeline_view_tests {
     use super::*;
@@ -1129,5 +1245,23 @@ mod timeline_view_tests {
                 assert!(ticks.is_finite() && ticks <= width / 50.0 + 1.0);
             }
         }
+    }
+
+    #[test]
+    fn ctrl_scroll_zoom_keeps_hovered_timestamp_anchored_under_cursor() {
+        let old_scroll = 400.0_f32;
+        let cursor_x = 500.0_f32;
+        let old_zoom = 20.0_f32;
+        let new_zoom = 60.0_f32;
+        let viewport = 1200.0_f32;
+        let duration = 180.0_f64;
+        let anchor_before = (old_scroll + cursor_x - 65.0) / old_zoom;
+        let new_scroll =
+            zoom_anchored_scroll_x(old_scroll, cursor_x, old_zoom, new_zoom, viewport, duration);
+        let anchor_after = (new_scroll + cursor_x - 65.0) / new_zoom;
+        assert!(
+            (anchor_after - anchor_before).abs() < 1e-3,
+            "Expected hovered timestamp {anchor_before:.3}s to stay under cursor, got {anchor_after:.3}s"
+        );
     }
 }
