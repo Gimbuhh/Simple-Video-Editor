@@ -1,57 +1,66 @@
 # Simple Video Editor
 
-A portable Windows editor for trimming and combining local recordings. Edits leave the original files untouched.
+A fast, portable Windows video editor for trimming, combining, and exporting local gameplay clips and recordings—without ever modifying your original files.
 
-![Solo ARC Raiders gameplay in Simple Video Editor, with timeline thumbnails and an audio waveform](docs/images/editor.png)
+![ARC Raiders gameplay open in Simple Video Editor 1.2.0 showing a suggested highlight selected on the timeline with filmstrip thumbnails, activity curve, audio waveform, and Trim inspector](docs/images/editor.png)
 
-Version 1.2.0 adds local **Suggested highlight** trimming, a one-button background launch workflow for Shadowplay and Stream Deck, and a refined studio workspace with slim custom controls and peak-preserving waveforms. Project files remain compatible with 1.1.0 (schema 2 and schema 3).
+No installer, no account, and no cloud uploads. Everything—including automatic highlight detection and hardware-accelerated export—runs 100% locally on your PC.
 
-Projects saved by 1.1 and 1.2 cannot be opened in 1.0.x. Keep original project files and the previous app version if you need to go back. See the [1.2.0 release notes](release-notes/1.2.0.md) for changes and limitations.
+## What's new in Version 1.2.0
 
-## Run
+- **Suggested highlight**: Automatically finds the best moments in recordings (15 seconds or longer) using local audio, motion, on-screen event text, and an offline audio classifier. Preview each suggestion on the timeline, fine-tune the edges, accept one, or keep all of them as separate clips.
+- **One-button Shadowplay & Stream Deck capture**: Hit a single button while gaming to save an Instant Replay and have Simple Video Editor catch it quietly in the background—each new clip opens in its own tab, already parked on the suggested highlight.
+- **Redesigned workspace**: Clean studio layout with **Clips** on the left, **Trim / Audio / Video / Export** tabs on the right, multi-tab projects, and crisp timeline filmstrips and waveforms.
+- **Batch export**: Export every clip on the timeline to its own MP4 file in one step with **Export clips…**.
 
-Extract the complete portable ZIP and open **Simple Video Editor.exe**. Keep **bin** and **docs** beside it. The Rust app needs no installer, account, .NET runtime, or separately installed FFmpeg. Saved Quick Clip shortcuts update automatically when you open a newer release.
+Project files remain compatible with 1.1.0, but projects saved in 1.1 or 1.2 cannot be opened in 1.0.x. See the [1.2.0 release notes](release-notes/1.2.0.md) for the full list of changes.
 
-[Windows releases](https://github.com/Gimbuhh/simple-video-editor/releases) require access to this private repository. To build from source, use the commands below.
+## Getting started
 
-## Editing
+1. Download and extract the complete portable ZIP from [Windows releases](https://github.com/Gimbuhh/simple-video-editor/releases) *(requires access to this private repository)*.
+2. Keep the **bin** and **docs** folders beside **Simple Video Editor.exe** and launch it—no installer, .NET runtime, or separate FFmpeg install is needed.
+3. Saved Quick Clip shortcuts update automatically when you open a newer release.
 
-1. Import recordings, select one for preview, and use **Add to timeline**, **Add all**, or drag a recording onto the timeline.
-2. Drag linked sections to move them. Drag edges to trim, split at the playhead, or remove sections. Select a video section of at least 15 seconds and click **Suggest highlight** (or right-click it) to propose one or more highlight ranges on the timeline, then switch between them, preview, adjust handles, accept, keep all as separate clips, or dismiss. Right-click a section to **Export this clip…** or **Separate audio** (**Link audio** rejoins items with matching trim and position), or right-click a clip in the library for **Show in Explorer**. Gaps and repeated sections are preserved.
-3. Expand **Export settings** in the right sidebar to choose size, frame rate, SDR/HDR10 color and codec. Per-section audio stream, gain, mute, fades, fit/fill/crop and rotation are saved with the project.
-4. Export the timeline to MP4 using NVIDIA encoding when supported (with CPU fallback), or use **Export clips…** (when 2+ clips are on the timeline) to export each clip separately with its own filename.
+## Editing basics
 
-PQ and HLG inputs are supported. HDR-to-SDR conversion uses scene-aware tone and color mapping on compatible Vulkan graphics, with standard CPU conversion otherwise. Preview, thumbnails and exports share that choice. Native HDR presentation is requested only when Windows reports active HDR on the preview display; software preview uses SDR. Physical HDR presentation is not certified by metadata or screenshots.
+1. **Import clips**: Click **+ Import** (or drag video files into the window), click a clip in **Clips** to preview it, then click **+ Add to timeline** or drag it straight onto the timeline.
+2. **Trim & arrange**: Drag clip edges to trim, drag clips to reorder (gaps are preserved), or use **Split** (`Ctrl+B` / `S`) and **Delete** to cut sections cleanly.
+3. **Find highlights automatically**: Select a clip of at least 15 seconds and click **Suggest highlight** (or right-click it). Switch between suggested plays, adjust the start/end handles, click **Accept** to trim to the selected moment, or **Keep all** to turn every suggestion into its own timeline clip.
+4. **Fine-tune audio & video**: Use the right-hand inspector tabs (**Trim**, **Audio**, **Video**, **Export**) to pick audio tracks, adjust volume/mute/fades, separate or relink audio, crop/fit/rotate video, and choose output resolution, frame rate, HDR/SDR color, and codec.
+5. **Export**: Click **Export** (top right) to save the timeline as an MP4 using NVIDIA hardware encoding when available (with automatic CPU fallback), right-click any clip for **Export this clip…**, or use **Export clips…** when you have 2+ clips on the timeline.
+
+> **HDR support**: PQ and HLG recordings are supported out of the box. HDR-to-SDR tone mapping runs on compatible Vulkan GPUs with automatic CPU fallback, and native HDR preview is used automatically when Windows HDR is active on your display. See the [user guide](docs/user-guide.md) for detailed behavior, auto-recovery, and color interpretation options.
+
+## Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| Space / Left / Right | Play or pause / previous or next decoded frame |
-| Ctrl+B or S | Split at the playhead |
-| Q / W | Trim before / after, retaining the current frame |
-| I / O | Set selected section in / out |
-| Delete | Delete the selected video/audio item |
-| Ctrl+Z / Ctrl+Y | Undo / redo |
-| Alt+Left / Alt+Right | Swap neighboring sections |
-| Ctrl+I / Ctrl+F | Import / search recordings |
-| Ctrl+N / Ctrl+O | New / open project |
-| Ctrl+S / Ctrl+Shift+S | Save / save as |
-| Shift+F10 | Selected section context menu |
-
-See the [user guide](docs/user-guide.md) for Suggested highlight details, persistence, recovery, source interpretation and export details. Transitions remain follow-up work; hard cuts remain the default.
+| `Space` | Play / pause |
+| `Left` / `Right` | Previous / next frame |
+| `Ctrl+B` or `S` | Split at playhead |
+| `Q` / `W` | Trim before / after playhead (keeping current frame) |
+| `I` / `O` | Set selected clip In / Out |
+| `Delete` | Delete selected video or audio item |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `Alt+Left` / `Alt+Right` | Swap neighboring clips |
+| `Ctrl+I` / `Ctrl+F` | Import / search clips |
+| `Ctrl+N` / `Ctrl+O` | New / open project |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
+| `Shift+F10` | Open context menu for selected clip |
 
 ## One-button Stream Deck & Shadowplay setup
 
-Press one button while gaming to save an NVIDIA Shadowplay Instant Replay and have Simple Video Editor catch the clip quietly in the background (minimized on your taskbar, without alt-tabbing your game) with the suggested highlight staged and the preview parked at its opening frame. Pressing the button again during your session opens each new clip in a separate tab inside the same window.
+Save an NVIDIA Shadowplay Instant Replay and have Simple Video Editor quietly catch the new recording in the background (minimized on your taskbar, without alt-tabbing out of your game) with the suggested highlight ready for review. Pressing the button again during your session opens each new clip in a separate tab inside the same window.
 
 1. Open **Simple Video Editor.exe**, click **…** (top right), and choose **Stream Deck setup…**.
-2. Confirm the auto-detected capture folder (it finds your Shadowplay recording folder automatically, or falls back to Windows Videos) and keep **Stage for review** (default—press `Space` to preview the highlight, adjust handles if needed, or click **Accept**) or switch to **Auto-trim highlight** (`Ctrl+Z` restores the full clip).
-3. Click **Save shortcut…** and choose where to save `Quick Clip - Simple Video Editor.lnk` (saved shortcuts update automatically when you launch future versions), or click **Copy command**.
-4. In the Elgato Stream Deck app, drag a **Multi Action** onto an empty key, open it, and add two actions:
+2. Confirm your capture folder (Shadowplay is detected automatically, with Windows Videos as fallback) and choose **Stage for review** (default—press `Space` to preview, adjust handles if needed, and click **Accept**) or **Auto-trim highlight** (`Ctrl+Z` restores the full clip).
+3. Click **Save shortcut…** to save `Quick Clip - Simple Video Editor.lnk` (it auto-updates when you launch newer versions), or click **Copy command**.
+4. In the Elgato Stream Deck app, drag a **Multi Action** onto an empty key and add two actions:
    - **System → Hotkey**: your NVIDIA Shadowplay **Save Instant Replay** shortcut (usually `Alt+F10`).
    - **System → Open**: click **Browse** and select the `Quick Clip - Simple Video Editor.lnk` shortcut you saved (or paste the copied command).
-5. *(Optional)* Set the Multi Action key icon to [stream-deck-icon.png](docs/images/stream-deck-icon.png).
+5. *(Optional)* Set the key icon to [stream-deck-icon.png](docs/images/stream-deck-icon.png).
 
-## Development
+## Building from source
 
 Run from the repository root in PowerShell:
 
@@ -64,16 +73,18 @@ Run from the repository root in PowerShell:
 ./Development/scripts/test-packaging.ps1
 ```
 
-Omit `-Gpu` without compatible NVIDIA hardware. Setup restores checksum-pinned workspace-local Rust/LLVM and native media tools. Generated media tests need no private recordings. [Development details](docs/development.md) cover the isolated 1.0.4 oracle and verification limits.
+Omit `-Gpu` if you do not have compatible NVIDIA hardware. `setup.ps1` restores checksum-pinned, workspace-local Rust/LLVM and native media tools; generated media tests require no private recordings. See [docs/development.md](docs/development.md) for architecture and verification details.
 
 | Folder | Purpose |
 | --- | --- |
-| `Development/rust/crates/` | Rust application, editor core, media, persistence and Windows boundaries |
-| `Development/assets/` | Authored icon and Windows manifest |
-| `Development/tests/RustParityOracle/` | Test-only reader of the exact old implementation restored from Git |
-| `Development/scripts/` | Setup, checks, build, test and cleanup |
-| `App*/`, `Releases/`, `Development/artifacts/` | Ignored generated bundles, packages and verification evidence |
+| `Development/rust/crates/` | Rust application, editor core, media engine, project store, and Windows integration |
+| `Development/assets/` | Authored app icons and Windows manifest |
+| `Development/tests/RustParityOracle/` | Test-only parity oracle restored from the legacy 1.0.4 commit |
+| `Development/scripts/` | Setup, repository checks, build, test, and cleanup scripts |
+| `App*/`, `Releases/`, `Development/artifacts/` | Ignored generated bundles, release ZIPs, and verification outputs |
 
-The application version in `Development/rust/crates/desktop-ui/Cargo.toml` owns executable metadata and package names. [Release policy](docs/releasing.md) requires user testing, passing checks, and approval before merge, tagging or publication.
+The version in `Development/rust/crates/desktop-ui/Cargo.toml` is authoritative for executable metadata and release packages; see [docs/releasing.md](docs/releasing.md) for the release checklist.
 
-[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE) · [Dependency notices](THIRD-PARTY-NOTICES.md) · [Rewrite evidence](docs/rust-rewrite-status.md)
+---
+
+[User guide](docs/user-guide.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE) · [Dependency notices](THIRD-PARTY-NOTICES.md) · [Rewrite evidence](docs/rust-rewrite-status.md)

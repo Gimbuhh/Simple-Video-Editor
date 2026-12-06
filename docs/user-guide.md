@@ -14,7 +14,7 @@ Dropping recordings from the library or File Explorer onto the timeline places l
 
 Recordings keep a floating thumbnail outside the timeline. Over the timeline, a linked clip preview shows thumbnails and the actual drop position before release, including snapping and avoiding overlap. Hovering does not edit the project. Timeline video sections show sampled source frames that follow their trim and zoom; images load in the background.
 
-Video and audio start linked. Moving, splitting, trimming or deleting a linked section moves both. Right-click a section and choose **Separate audio**, or use the same button in the inspector, to create an independent item in the audio lane (AUDIO 2 when other sections still have linked audio). Separation keeps its exact trim, timeline position and audio settings. The video then has no linked sound; moving or deleting either item leaves the other in place. Choose **Link audio** in the sidebar or either item’s right-click menu to rejoin matching audio and video, retaining the audio’s volume, track, mute and fades. Their source, trim and timeline position must match; otherwise align them first. Undo and Redo restore either state. Repeated sections of one recording have separate identities. Right-click a recording to remove it and all its sections from the project; the original file remains untouched and Undo restores the edit.
+Video and audio start linked. Moving, splitting, trimming or deleting a linked section moves both. Right-click a section and choose **Separate audio**, or use the same button in the inspector, to create an independent item in the audio lane (AUDIO 2 when other sections still have linked audio). Separation keeps its exact trim, timeline position and audio settings. The video then has no linked sound; moving or deleting either item leaves the other in place. Choose **Link audio** in the sidebar or either item’s right-click menu to rejoin matching audio and video, retaining the audio’s volume, track, mute and fades. Their source, trim and timeline position must match; otherwise align them first. Undo and Redo restore either state. Repeated sections of one recording have separate identities. Right-click a recording in **Clips** to open **Show in Explorer** or remove it and all its sections from the project; the original file remains untouched and Undo restores the edit.
 
 Clip edges show a horizontal resize pointer for trimming; clip bodies keep the normal arrow when hovering or moving. The trim pointer stays active throughout the drag, including over a neighboring section.
 
@@ -28,16 +28,18 @@ Out points exclude the next frame. A split needs at least one retained frame on 
 
 ## Suggested highlight
 
-Select a timeline video section of at least 15 seconds and click **Suggest highlight** in the timeline toolbar (or choose **Suggest highlight** from the section's right-click menu). Analysis runs locally in the background using the bundled FFmpeg tools without uploading any media or locking playback.
+Select a timeline video section of at least 15 seconds and click **Suggest highlight** in the timeline toolbar (or choose **Suggest highlight** from the section's right-click menu). Analysis runs 100% locally in the background—combining audio dynamics, full-clip RGB24 video motion and HUD cues, native Windows OCR for on-screen gameplay popups, and a bundled offline YAMNet audio classifier—without uploading any media or locking playback.
 
-When a clear moment is found, a warm amber range appears directly over the section on the timeline:
+When one or more clear moments are found (up to four distinct highlights), warm amber overlays and a subtle activity sparkline appear directly over the clip on the timeline:
 
-- Drag the amber start or end handle to fine-tune boundaries frame by frame.
-- Click **Preview** to play only the suggested range.
-- Click **Accept** to apply the trim as one undoable edit (`Ctrl+Z` restores the full section). Standalone clips stay anchored at their start position without leaving a leading black gap; other timeline sections, gaps, and independent audio items stay intact.
-- Click **Dismiss** or press `Escape` to clear the overlay without modifying the project.
+- Use `‹ 1/N ›` in the timeline toolbar (or click another amber range directly) to switch between detected moments.
+- Drag the start or end handle to fine-tune boundaries frame by frame; manually adjusted regions highlight in cobalt blue and switch **Accept** to **Apply** while keeping the original suggestion visible in amber.
+- Click **Preview** to play only the active highlight range.
+- Click **Accept** (or **Apply**) to commit one undoable trim (`Ctrl+Z` restores the full clip). Standalone clips stay anchored at their start position without leaving a leading black gap; other timeline sections, gaps, and independent audio items stay intact.
+- When multiple moments are found, click **Keep all (N)** to split them into separate timeline clips in one undoable edit so you can review or batch-export each play individually.
+- Click **×** (dismiss) or press `Escape` to clear the overlay without modifying the project.
 
-If a recording is static, quiet, already tightly trimmed, or continuously active without a clear peak, the editor abstains cleanly instead of guessing a bad cut.
+Detected ranges automatically include pre-action buildup before opening shots and suppress spectator, placement, and death-screen overlays. If a recording is static, quiet, already tightly trimmed, or continuously active without a clear peak, the editor abstains cleanly instead of guessing a bad cut.
 
 ## One-button Shadowplay and Stream Deck workflow
 
@@ -64,7 +66,7 @@ For custom scripts or shortcuts, `Simple Video Editor.exe` supports these flags 
 | --- | --- |
 | `--background` | Starts minimized and inactive on the taskbar, deferring video playback, audio output, waveforms, and filmstrips until you switch to the window. |
 | `--watch-new-clip [folder]` | Waits quietly before opening a window until a newly saved `.mp4`, `.mkv`, `.mov`, or `.m4v` recording finishes flushing inside your auto-detected Shadowplay / Windows Videos folder (or an explicit `[folder]`) and its game subfolders. Exits silently if no clip arrives within the timeout. |
-| `--watch-timeout <seconds>` | Sets how long `--watch-new-clip` waits (default `15`, clamped to `1..120`). |
+| `--watch-timeout <seconds>` | Sets how long `--watch-new-clip` waits (default `45`, clamped to `1..300`). |
 | `--add-to-timeline` | Places imported startup recordings directly on the timeline starting at `0:00`. |
 | `--suggest-highlight` | Implies `--add-to-timeline`, stages a Suggested highlight overlay on the first timeline section once imported, and parks the playhead at the highlight start so `Space` previews it immediately. |
 | `--apply-suggestion` | Implies `--suggest-highlight` and automatically applies the suggested trim when one is found. Pressing `Ctrl+Z` after switching to the editor immediately restores the full recording. |
@@ -95,7 +97,7 @@ Tab moves keyboard focus between controls, including timeline sections; Enter se
 
 ## Audio, framing and color
 
-The inspector keeps In/Out and quick trims visible. Expand Audio, Framing or Recording color when needed; opening these groups does not change the project. Reset beside Trim restores the full recording.
+The right-hand inspector organizes controls into four tabs: **Trim** (In/Out, quick trims, Separate/Link audio, and Reset), **Audio** (track selection, volume, mute, and fades), **Video** (fit/fill/crop, rotation, and recording color interpretation), and **Export** (output size, frame rate, color, codec, quality, and GPU preference). Switching tabs does not edit the project.
 
 Preview uses the Windows default audio output. If the device becomes unavailable during playback, the status bar explains the problem and the editor retries; check the selected Windows output if sound does not return.
 
@@ -111,7 +113,7 @@ Current-display HDR appearance is user-confirmed and local game/Shadowplay contr
 
 ## Export
 
-Choose dimensions, rational frame rate, color, codec, quality and GPU preference under **Export settings** in the right sidebar before exporting. Lower quality numbers preserve more detail. NVIDIA support is probed using the actual encoder; unsupported hardware falls back to CPU. Export freezes its project/settings snapshot, encodes sections and black/silent gaps consistently, then joins video with AAC audio.
+Choose dimensions, rational frame rate, color, codec, quality and GPU preference under the **Export** tab in the right sidebar before clicking **Export** (top right). Right-click any timeline clip for **Export this clip…** to save just that clip starting at `0:00`, or use **Export clips…** when two or more clips are on the timeline to batch-export each clip to its own MP4 file. Lower quality numbers preserve more detail. NVIDIA support is probed using the actual encoder; unsupported hardware falls back to CPU. Export freezes its project/settings snapshot, encodes sections and black/silent gaps consistently, then joins video with AAC audio.
 
 Existing output is replaced only after duration/color/full-decode verification. Cancel preserves the prior destination. Project saves and exports reject source paths and source file identities, including hard links. Temporary .sve-export-* work folders are removed after completion or cancellation. An interrupted export may leave its own work folder beside the destination; remove it only once that editor is closed.
 
