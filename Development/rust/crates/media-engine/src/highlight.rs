@@ -35,7 +35,7 @@ const MAX_ANALYZED_SECONDS: f64 = 4.0 * 3600.0;
 const MIN_ANALYZED_SECONDS: f64 = 15.0;
 const MIN_AUDIBLE_TRACK_P95_DB: f32 = -34.0;
 const MIN_AUDIBLE_ARC_PEAK_DB: f32 = -28.0;
-const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v3.1";
+const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-1.2.0";
 const MAX_SUGGESTIONS: usize = 4;
 const ACTIVITY_CURVE_SAMPLES: usize = 160;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
@@ -125,6 +125,9 @@ pub(crate) struct VideoBin {
     pub hud_burst: f32,
     /// Center-viewport localized action relative to outer-ring camera motion.
     pub center_focus: f32,
+    /// True when both top and bottom strips are solid near-black letterbox bars
+    /// (e.g. spectator/death/summary overlays in otherwise full-frame games).
+    pub letterboxed: bool,
     pub scene_cut: bool,
     pub static_frame: bool,
 }
@@ -195,11 +198,13 @@ impl Tools {
             return Ok(cached);
         }
 
-        // 1. Extract full-range 10 Hz audio features (~240 ms in release).
+        // 1. Extract full-range 10 Hz audio features (~220 ms in release) and
+        //    retain 16 kHz mono PCM on the primary track for local YAMNet ML.
         //    Run audio before video so two FFmpeg processes do not contend for
         //    disk I/O on the same multi-gigabyte MP4 (and so quiet recordings
         //    exit early without touching video decode).
         let audio_timer = Instant::now();
+        let mut primary_pcm: Vec<f32> = Vec::new();
         let audio_tracks = if source.audio.is_empty() {
             Vec::new()
         } else {
@@ -212,6 +217,8 @@ impl Tools {
                 duration: span,
                 low_priority: options.low_priority,
             };
+            // Retain PCM for clips up to 20 minutes (<= 76 MB RAM).
+            let keep_pcm = span <= 1200.0;
             if source.audio.len() >= 2 {
                 let secondary_idx = if primary_idx == 0 { 1 } else { 0 };
                 let secondary_job = ExtractJob {
@@ -223,8 +230,8 @@ impl Tools {
                     low_priority: options.low_priority,
                 };
                 let (primary_res, secondary_res) = std::thread::scope(|s| {
-                    let h1 = s.spawn(move || extract_audio_bins(&primary_job, cancel));
-                    let h2 = s.spawn(move || extract_audio_bins(&secondary_job, cancel));
+                    let h1 = s.spawn(move || extract_audio_bins(&primary_job, keep_pcm, cancel));
+                    let h2 = s.spawn(move || extract_audio_bins(&secondary_job, false, cancel));
                     (
                         h1.join()
                             .unwrap_or_else(|_| Err("Audio worker panicked".into())),
@@ -232,13 +239,17 @@ impl Tools {
                             .unwrap_or_else(|_| Err("Audio worker panicked".into())),
                     )
                 });
-                let mut tracks = vec![primary_res?];
-                if let Ok(secondary) = secondary_res {
+                let (p_bins, p_pcm) = primary_res?;
+                primary_pcm = p_pcm;
+                let mut tracks = vec![p_bins];
+                if let Ok((secondary, _)) = secondary_res {
                     tracks.push(secondary);
                 }
                 tracks
             } else {
-                vec![extract_audio_bins(&primary_job, cancel)?]
+                let (p_bins, p_pcm) = extract_audio_bins(&primary_job, keep_pcm, cancel)?;
+                primary_pcm = p_pcm;
+                vec![p_bins]
             }
         };
         let audio_extract_ms = audio_timer.elapsed().as_millis() as u64;
@@ -289,6 +300,23 @@ impl Tools {
             duration: span,
             low_priority: options.low_priority,
         };
+        // Run Layer 2 YAMNet CPU inference concurrently with FFmpeg video
+        // decode (zero disk I/O contention, ~140 ms hidden behind video decode).
+        let yamnet_ffmpeg = self.ffmpeg.clone();
+        let yamnet_low = options.low_priority;
+        let yamnet_handle = if !primary_pcm.is_empty() {
+            Some(std::thread::spawn(move || {
+                crate::yamnet::classify_audio_yamnet(
+                    &yamnet_ffmpeg,
+                    &primary_pcm,
+                    total_bins,
+                    yamnet_low,
+                )
+            }))
+        } else {
+            None
+        };
+
         let nokey_fps = if span > 600.0 { 1.0 } else { 2.0 };
         let nokey_bins = if span >= 20.0 {
             extract_video_full_nokey(&full_job, nokey_fps, prefer_hw, total_bins, cancel)?
@@ -356,14 +384,44 @@ impl Tools {
                 None,
             )
         };
+        // Layer 1: Native Windows OCR over sampled keyframes (~1 FPS, 1280x720
+        // gray) on real-resolution non-static recordings up to 10 minutes.
+        let mostly_static = {
+            let static_bins = video_bins.iter().filter(|b| b.static_frame).count();
+            video_bins.is_empty() || (static_bins as f64 / video_bins.len() as f64) > 0.90
+        };
+        let ocr_timeline =
+            if !mostly_static && source.width >= 640 && source.height >= 360 && span <= 600.0 {
+                crate::ocr_scan::scan_video_ocr(
+                    &self.ffmpeg,
+                    authorized.as_path(),
+                    source.video_stream,
+                    analyzed_start,
+                    span,
+                    total_bins,
+                    options.low_priority,
+                    cancel,
+                )
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+        let yamnet_timeline = yamnet_handle
+            .and_then(|h| h.join().ok())
+            .and_then(|r| r.ok())
+            .flatten();
+
         let video_extract_ms = video_timer.elapsed().as_millis() as u64;
         check_cancel(cancel)?;
 
         let scoring_timer = Instant::now();
-        let mut report = analyze_features_masked(
+        let mut report = analyze_features_full(
             &audio_tracks,
             &video_bins,
             decoded_mask.as_deref(),
+            ocr_timeline.as_ref(),
+            yamnet_timeline.as_ref(),
             analyzed_start,
             analyzed_end,
             source.rate,
@@ -635,7 +693,11 @@ fn spawn_flags(low_priority: bool) -> u32 {
     }
 }
 
-fn extract_audio_bins(job: &ExtractJob<'_>, cancel: &Cancel) -> Result<Vec<AudioBin>> {
+fn extract_audio_bins(
+    job: &ExtractJob<'_>,
+    keep_pcm: bool,
+    cancel: &Cancel,
+) -> Result<(Vec<AudioBin>, Vec<f32>)> {
     use std::os::windows::process::CommandExt;
     check_cancel(cancel)?;
     let mut args = vec![
@@ -688,8 +750,13 @@ fn extract_audio_bins(job: &ExtractJob<'_>, cancel: &Cancel) -> Result<Vec<Audio
     let mut stdout = child.stdout.take().unwrap();
     let flag = cancel.clone();
     let expected_bins = ((job.duration / BIN_SECONDS).ceil() as usize).saturating_add(16);
-    let worker = std::thread::spawn(move || -> Result<Vec<AudioBin>> {
+    let worker = std::thread::spawn(move || -> Result<(Vec<AudioBin>, Vec<f32>)> {
         let mut bins = Vec::with_capacity(expected_bins.min(150_000));
+        let mut pcm = if keep_pcm {
+            Vec::with_capacity((expected_bins * SAMPLES_PER_BIN).min(20_000_000))
+        } else {
+            Vec::new()
+        };
         let mut raw = vec![0_u8; SAMPLES_PER_BIN * 4];
         let mut samples = vec![0.0_f32; SAMPLES_PER_BIN];
         let mut prev_mag = vec![0.0_f32; FFT_SIZE / 2];
@@ -718,6 +785,9 @@ fn extract_audio_bins(job: &ExtractJob<'_>, cancel: &Cancel) -> Result<Vec<Audio
                 let v = f32::from_le_bytes(chunk.try_into().unwrap());
                 *dst = if v.is_finite() { v } else { 0.0 };
             }
+            if keep_pcm {
+                pcm.extend_from_slice(&samples[..sample_count]);
+            }
             let bin = compute_audio_bin(
                 &samples[..sample_count],
                 &hann,
@@ -732,18 +802,18 @@ fn extract_audio_bins(job: &ExtractJob<'_>, cancel: &Cancel) -> Result<Vec<Audio
                 break;
             }
         }
-        Ok(bins)
+        Ok((bins, pcm))
     });
 
     let status = wait_cancelable_child(&mut child, cancel)?;
-    let bins = worker
+    let result = worker
         .join()
         .map_err(|_| "Audio analysis worker failed")??;
     check_cancel(cancel)?;
     if !status.success() {
         return Err("Audio feature extraction failed".into());
     }
-    Ok(bins)
+    Ok(result)
 }
 
 fn wait_cancelable_child(
@@ -1061,6 +1131,7 @@ fn lerp_video_bin(a: VideoBin, b: VideoBin, alpha: f32) -> VideoBin {
         color_flash: a.color_flash * inv + b.color_flash * alpha,
         hud_burst: a.hud_burst * inv + b.hud_burst * alpha,
         center_focus: a.center_focus * inv + b.center_focus * alpha,
+        letterboxed: (alpha < 0.5 && a.letterboxed) || (alpha >= 0.5 && b.letterboxed),
         scene_cut: (alpha < 0.5 && a.scene_cut) || (alpha >= 0.5 && b.scene_cut),
         static_frame: a.static_frame && b.static_frame,
     }
@@ -1170,6 +1241,10 @@ fn compute_video_bin_rgb(
     let mut vivid_spike_pixels = 0_u32;
     let mut hud_crisp_pixels = 0_u32;
     let mut hud_total_pixels = 0_u32;
+    let mut top_bar_dark = 0_u32;
+    let mut top_bar_luma_sum = 0_u32;
+    let mut bot_bar_dark = 0_u32;
+    let mut bot_bar_luma_sum = 0_u32;
 
     for y in 0..VIDEO_HEIGHT {
         let by = (y / block_h).min(GRID_ROWS - 1);
@@ -1186,6 +1261,17 @@ fn compute_video_bin_rgb(
 
             let py = rgb_luma(pr, pg, pb);
             let cy = rgb_luma(cr, cg, cb);
+            if y < 2 {
+                top_bar_luma_sum += u32::from(cy);
+                if cy < 38 {
+                    top_bar_dark += 1;
+                }
+            } else if y >= VIDEO_HEIGHT - 3 {
+                bot_bar_luma_sum += u32::from(cy);
+                if cy < 38 {
+                    bot_bar_dark += 1;
+                }
+            }
             let luma_diff = cy.abs_diff(py) as u32;
             let rgb_diff =
                 (cr.abs_diff(pr) as u32 + cg.abs_diff(pg) as u32 + cb.abs_diff(pb) as u32) / 3;
@@ -1210,6 +1296,13 @@ fn compute_video_bin_rgb(
         }
     }
 
+    let top_bar_pixels = (2 * VIDEO_WIDTH) as u32;
+    let bot_bar_pixels = (3 * VIDEO_WIDTH) as u32;
+    let letterboxed = top_bar_luma_sum < top_bar_pixels * 34
+        && bot_bar_luma_sum < bot_bar_pixels * 34
+        && top_bar_dark * 100 >= top_bar_pixels * 72
+        && bot_bar_dark * 100 >= bot_bar_pixels * 72;
+
     let pixel_count = (VIDEO_WIDTH * VIDEO_HEIGHT) as f32;
     let global_diff = (total_sum as f32) / (pixel_count * 255.0);
     let mut raw_blocks = [0.0_f32; GRID_COLS * GRID_ROWS];
@@ -1217,7 +1310,21 @@ fn compute_video_bin_rgb(
         *dst = sum as f32 / block_pixels;
     }
 
-    let mut sorted_blocks = raw_blocks;
+    // When top/bottom letterbox bars are present, exclude rows 0 and 4 from
+    // median/top statistics so static black bars cannot artificially deflate
+    // the background median and inflate localized contrast.
+    let mut active_blocks = [0.0_f32; GRID_COLS * GRID_ROWS];
+    let mut active_len = 0_usize;
+    for by in 0..GRID_ROWS {
+        if letterboxed && (by == 0 || by == GRID_ROWS - 1) {
+            continue;
+        }
+        for bx in 0..GRID_COLS {
+            active_blocks[active_len] = raw_blocks[by * GRID_COLS + bx];
+            active_len += 1;
+        }
+    }
+    let sorted_blocks = &mut active_blocks[..active_len.max(1)];
     sorted_blocks.sort_by(|a, b| a.total_cmp(b));
     let median_block = sorted_blocks[sorted_blocks.len() / 2];
     let top_count = (sorted_blocks.len() / 5).max(1);
@@ -1226,8 +1333,7 @@ fn compute_video_bin_rgb(
         .sum::<f32>()
         / top_count as f32;
 
-    // Outer-ring median captures whole-frame camera pan/turn independently of
-    // center crosshair/target activity (stack-allocated, zero heap churn per frame).
+    // Outer-ring median & HUD/center diagnostics (stack-allocated, zero heap churn).
     let mut outer_vals = [0.0_f32; 22];
     let mut outer_len = 0_usize;
     let mut center_vals = [0.0_f32; 12];
@@ -1258,26 +1364,17 @@ fn compute_video_bin_rgb(
         .copied()
         .unwrap_or(median_block);
 
-    // Pan-stability damping: when the outer border moves rapidly (sprinting,
-    // turning, camera whip), damp center/HUD scores so scrolling scenery behind
-    // the HUD does not impersonate combat/elimination popups.
-    let pan_stability = if outer_median > 0.08 {
-        (0.08 / outer_median).clamp(0.28, 1.0)
-    } else {
-        1.0
-    };
-
     let center_slice = &mut center_vals[..center_len];
     center_slice.sort_by(|a, b| b.total_cmp(a));
     let center_top =
         center_slice.iter().take(3).sum::<f32>() / (center_slice.len().clamp(1, 3) as f32);
-    let center_focus = (center_top - 1.05 * outer_median).max(0.0) * pan_stability;
+    let center_focus = (center_top - 1.05 * outer_median).max(0.0);
 
     let hud_slice = &mut hud_excess[..hud_len];
     hud_slice.sort_by(|a, b| b.total_cmp(a));
     let hud_top = hud_slice.iter().take(2).sum::<f32>() / (hud_slice.len().clamp(1, 2) as f32);
     let hud_vivid_ratio = hud_crisp_pixels as f32 / (hud_total_pixels.max(1) as f32);
-    let hud_burst = (hud_top + 0.38 * hud_vivid_ratio) * pan_stability;
+    let hud_burst = hud_top + 0.35 * hud_vivid_ratio;
 
     let luma_flash = (curr_bright - prev_bright).max(0.0);
     let raw_color_flash = vivid_spike_pixels as f32 / pixel_count;
@@ -1289,20 +1386,15 @@ fn compute_video_bin_rgb(
     } else {
         raw_color_flash
     };
-    let local_spike = (top_mean - 1.05 * median_block).max(0.0);
-    // Damp pure whole-screen camera whips so steady-aim duels with crisp
-    // hitmarkers/HUD banners aren't outscored by chaotic sprinting or spinning.
-    let whip_damp = if median_block > 0.10 {
-        (0.10 / median_block).clamp(0.25, 1.0)
-    } else {
-        1.0
-    };
+    let local_spike = (top_mean - 0.72 * median_block).max(0.0);
+    // Preserve high-speed 3D combat motion alongside localized contrast,
+    // luminous muzzle/hit/ability flashes, and HUD kill/damage popups without
+    // letting stationary peeking outscore full close-quarters fights.
     let local_action = local_spike
-        + 0.08 * global_diff * whip_damp
-        + 0.60 * luma_flash
-        + 0.85 * color_flash
-        + 0.55 * center_focus
-        + 0.50 * hud_burst;
+        + 0.35 * global_diff
+        + 0.65 * luma_flash
+        + 0.55 * color_flash
+        + 0.30 * hud_burst;
 
     let hist_diff: f32 = prev_hist
         .iter()
@@ -1319,6 +1411,7 @@ fn compute_video_bin_rgb(
         color_flash,
         hud_burst,
         center_focus,
+        letterboxed,
         scene_cut,
         static_frame,
     }
@@ -1497,11 +1590,14 @@ struct CandidateArc {
     raw_score: f64,
     score: f64,
     prominence: f64,
+    sustained_prom: f64,
     peak_prominence: f64,
     peak: f64,
     audio_evidence: f64,
     video_evidence: f64,
     vocal_evidence: f64,
+    ocr_peak: f64,
+    yamnet_peak: f64,
     live_video_ratio: f64,
     arc_peak_rms_db: f32,
 }
@@ -1516,9 +1612,11 @@ pub(crate) fn analyze_features(
     analyzed_end: f64,
     rate: FrameRate,
 ) -> HighlightReport {
-    analyze_features_masked(
+    analyze_features_full(
         audio_tracks,
         video_bins,
+        None,
+        None,
         None,
         analyzed_start,
         analyzed_end,
@@ -1527,10 +1625,36 @@ pub(crate) fn analyze_features(
     )
 }
 
+#[cfg(test)]
 fn analyze_features_masked(
     audio_tracks: &[Vec<AudioBin>],
     video_bins: &[VideoBin],
     decoded_mask: Option<&[bool]>,
+    analyzed_start: f64,
+    analyzed_end: f64,
+    rate: FrameRate,
+    instant_replay: bool,
+) -> HighlightReport {
+    analyze_features_full(
+        audio_tracks,
+        video_bins,
+        decoded_mask,
+        None,
+        None,
+        analyzed_start,
+        analyzed_end,
+        rate,
+        instant_replay,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn analyze_features_full(
+    audio_tracks: &[Vec<AudioBin>],
+    video_bins: &[VideoBin],
+    decoded_mask: Option<&[bool]>,
+    ocr: Option<&crate::ocr_scan::OcrTimeline>,
+    yamnet: Option<&crate::yamnet::YamnetTimeline>,
     analyzed_start: f64,
     analyzed_end: f64,
     rate: FrameRate,
@@ -1560,31 +1684,23 @@ fn analyze_features_masked(
     }
 
     // 1. Video activity curve (suppressing 1-frame bare scene cuts so cuts alone
-    //    cannot impersonate sustained visual action). When RGB24 crisp features
-    //    (color flashes, HUD-zone popups, center-reticle focus) are present,
-    //    normalize them on their own channel so steady-aim duels and kill
-    //    banners stand out above chaotic camera whips.
+    //    cannot impersonate sustained visual action). Track transient letterbox
+    //    bars (spectator/death/summary overlays in otherwise full-frame games).
     let mut video_raw = vec![0.0_f32; n];
-    let mut crisp_raw = vec![0.0_f32; n];
     let mut global_diff = vec![0.0_f32; n];
+    let mut letterboxed = vec![false; n];
     let mut scene_cut = vec![false; n];
     let mut static_frame = vec![true; n];
-    let mut has_crisp_features = false;
     for i in 0..n {
         if let Some(v) = video_bins.get(i) {
             video_raw[i] = v.local_action;
-            let crisp = 1.25 * v.color_flash + 0.85 * v.hud_burst + 0.70 * v.center_focus;
-            if crisp > 1e-6 {
-                has_crisp_features = true;
-            }
-            crisp_raw[i] = crisp;
             global_diff[i] = v.global_diff;
+            letterboxed[i] = v.letterboxed;
             scene_cut[i] = v.scene_cut;
             static_frame[i] = v.static_frame;
         }
     }
     let mut video_clean = video_raw.clone();
-    let mut crisp_clean = crisp_raw.clone();
     for i in 0..n {
         if scene_cut[i] {
             let left = video_raw[i.saturating_sub(3)..i]
@@ -1596,57 +1712,72 @@ fn analyze_features_masked(
                 .copied()
                 .fold(0.0_f32, f32::min);
             video_clean[i] = left.max(right);
-
-            let c_left = crisp_raw[i.saturating_sub(3)..i]
-                .iter()
-                .copied()
-                .fold(0.0_f32, f32::min);
-            let c_right = crisp_raw[(i + 1).min(n)..(i + 4).min(n)]
-                .iter()
-                .copied()
-                .fold(0.0_f32, f32::min);
-            crisp_clean[i] = c_left.max(c_right);
         }
     }
-    let (decoded_count, static_count) = match decoded_mask {
+    let (decoded_count, static_count, fullframe_count) = match decoded_mask {
         Some(mask) => {
             let mut dec = 0usize;
             let mut st = 0usize;
-            for (i, &is_static) in static_frame.iter().enumerate().take(n) {
+            let mut ff = 0usize;
+            for i in 0..n {
                 if *mask.get(i).unwrap_or(&false) {
                     dec += 1;
-                    if is_static {
+                    if static_frame[i] {
                         st += 1;
+                    }
+                    if !letterboxed[i] {
+                        ff += 1;
                     }
                 }
             }
-            (dec.max(1), st)
+            (dec.max(1), st, ff)
         }
-        None => (n, static_frame.iter().filter(|&&s| s).count()),
+        None => (
+            n,
+            static_frame.iter().filter(|&&s| s).count(),
+            letterboxed.iter().filter(|&&l| !l).count(),
+        ),
     };
     let static_ratio = static_count as f64 / decoded_count as f64;
     if static_ratio > 0.94 {
         return abstain("Recording is almost entirely static", 0);
     }
+    // Only treat letterboxed frames as spectator/death/cutscene overlays when
+    // the recording also contains genuine full-frame gameplay (preserving
+    // full-length 21:9 letterboxed recordings completely unchanged).
+    let discount_transient_letterbox =
+        fullframe_count >= 15 && (fullframe_count as f64 / decoded_count as f64) >= 0.12;
+
+    // Combine transient letterbox bars AND OCR-detected non-gameplay overlays
+    // (SPECTATING, YOU PLACED, ELIMINATED BY, FINDING NEXT MATCH, PAUSED, etc.)
+    // into one overlay mask used for baseline exclusion, scoring, and boundaries.
+    let overlay_frame: Vec<bool> = (0..n)
+        .map(|i| {
+            let lb = discount_transient_letterbox && letterboxed[i];
+            let ocr_neg = ocr.is_some_and(|o| o.negative_overlay.get(i).copied().unwrap_or(false));
+            lb || ocr_neg
+        })
+        .collect();
+    let non_overlay_count = overlay_frame.iter().filter(|&&o| !o).count();
+    let has_overlay_mask = non_overlay_count >= 15 && overlay_frame.iter().any(|&o| o);
 
     let video_smooth = smooth_triangular(&video_clean, 7); // ~1.5 s window
-    let action_z = match decoded_mask {
-        Some(mask) => robust_positive_z_masked(&video_smooth, mask, 0.008),
-        None => robust_positive_z(&video_smooth, 0.008),
-    };
-    let video_z = if has_crisp_features {
-        let crisp_smooth = smooth_triangular(&crisp_clean, 7);
-        let crisp_z = match decoded_mask {
-            Some(mask) => robust_positive_z_masked(&crisp_smooth, mask, 0.015),
-            None => robust_positive_z(&crisp_smooth, 0.015),
-        };
-        action_z
-            .iter()
-            .zip(&crisp_z)
-            .map(|(&a, &c)| 0.68 * a + 0.32 * c)
-            .collect()
+    let video_baseline_mask: Option<Vec<bool>> = if has_overlay_mask {
+        Some(
+            (0..n)
+                .map(|i| {
+                    let dec = decoded_mask.is_none_or(|m| *m.get(i).unwrap_or(&false));
+                    dec && !overlay_frame[i]
+                })
+                .collect(),
+        )
     } else {
-        action_z
+        None
+    };
+    let video_z = match (video_baseline_mask.as_deref(), decoded_mask) {
+        (Some(mask), _) => robust_positive_z_masked(&video_smooth, mask, 0.008),
+        (None, Some(mask)) => robust_positive_z_masked(&video_smooth, mask, 0.008),
+        (None, None) => robust_positive_z(&video_smooth, 0.008),
     };
 
     // 2. Audio curves + speech-boundary VAD across available tracks.
@@ -1677,26 +1808,67 @@ fn analyze_features_masked(
         }
     }
 
-    // 3. Delayed vocal-reaction coupling: a reaction within 2.5 s *after* an
-    //    action peak reinforces that moment.
+    // 3. Delayed vocal-reaction coupling: a reaction within 4.0 s *after* an
+    //    action peak reinforces the actual play leading into the reaction.
     let mut vocal_near = vec![0.0_f32; n];
     if has_audio {
         for i in 0..n {
-            let end = (i + 26).min(n);
+            let end = (i + 41).min(n);
             let mut best = 0.0_f32;
             for (offset, &v) in vocal_z[i..end].iter().enumerate() {
-                let decay = 1.0 - (offset as f32 / 32.0);
+                let decay = 1.0 - (offset as f32 / 50.0);
                 best = best.max(v * decay);
             }
             vocal_near[i] = best;
         }
     }
 
+    // 3b. Layer 2 YAMNet semantic audio curves (combat/impact, human reaction
+    //     with 4.0 s delayed lookahead, and mundane ambient damping).
+    //     Gate YAMNet probabilities by relative loudness near the clip's own
+    //     p95 level so faint distant gunfire across the map cannot impersonate
+    //     close-quarters action while quietly recorded clips stay unaffected.
+    let clip_rms_p95 = percentile(&max_rms_db, 0.95);
+    let mut ml_combat = vec![0.0_f32; n];
+    let mut ml_reaction_near = vec![0.0_f32; n];
+    let mut ml_mundane = vec![0.0_f32; n];
+    if let Some(ym) = yamnet {
+        let mut ml_reaction_gated = vec![0.0_f32; n];
+        for i in 0..n {
+            let loud_gate = ((max_rms_db[i] - (clip_rms_p95 - 10.0)) / 7.0).clamp(0.0, 1.0);
+            ml_combat[i] = ym.combat_prob.get(i).copied().unwrap_or(0.0) * loud_gate;
+            ml_reaction_gated[i] = ym.reaction_prob.get(i).copied().unwrap_or(0.0) * loud_gate;
+            ml_mundane[i] = ym.mundane_prob.get(i).copied().unwrap_or(0.0);
+        }
+        for i in 0..n {
+            let end = (i + 41).min(n);
+            let mut best = 0.0_f32;
+            for (offset, &r) in ml_reaction_gated[i..end].iter().enumerate() {
+                let decay = 1.0 - (offset as f32 / 50.0);
+                best = best.max(r * decay);
+            }
+            ml_reaction_near[i] = best;
+        }
+    }
+    let ml_combat_z = if yamnet.is_some() {
+        robust_positive_z(&smooth_triangular(&ml_combat, 5), 0.08)
+    } else {
+        vec![0.0_f32; n]
+    };
+
+    // 3c. Layer 1 native Windows OCR transient gameplay-event impulse.
+    let mut ocr_event = vec![0.0_f32; n];
+    if let Some(o) = ocr {
+        for (dst, &src) in ocr_event.iter_mut().zip(&o.event_signal) {
+            *dst = src;
+        }
+    }
+
     // 4. Multi-modal combined event score.
     //    Suppress bins on static/frozen frames so loud audio over a menu or
-    //    static desktop cannot score. On live non-static gameplay, require
-    //    audio-driven dynamic arcs reinforced by localized visual activity
-    //    (preventing bare camera whips or bare audio bursts from dominating).
+    //    static desktop cannot score. On live non-static gameplay, fuse DSP
+    //    audio + YAMNet semantic audio + RGB24 visual motion + transient OCR
+    //    play cues while discounting death/spectator/menu overlays.
     let mut combined = vec![0.0_f32; n];
     let mut audio_signal = vec![0.0_f32; n];
     let live_video = smooth_triangular(
@@ -1718,23 +1890,39 @@ fn analyze_features_masked(
 
     for i in 0..n {
         let vz = soft_cap(video_z[i]);
+        let ov_weight = if overlay_frame[i] { 0.10_f32 } else { 1.0_f32 };
+        let ocr_boost = 0.65 * ocr_event[i] * live_video[i];
         if has_audio {
-            let asig = soft_cap(0.72 * audio_z[i] + 0.48 * vocal_near[i]);
+            let base_az = if yamnet.is_some()
+                && ml_mundane[i] > 0.45
+                && ml_combat[i] < 0.12
+                && ml_reaction_near[i] < 0.12
+            {
+                audio_z[i] * 0.55
+            } else {
+                audio_z[i]
+            };
+            let asig = if yamnet.is_some() {
+                let ml_boost = 0.52 * ml_combat[i]
+                    + 0.18 * soft_cap(ml_combat_z[i])
+                    + 0.55 * ml_reaction_near[i];
+                soft_cap(0.70 * base_az + 0.46 * vocal_near[i] + ml_boost)
+            } else {
+                soft_cap(0.75 * base_az + 0.50 * vocal_near[i])
+            };
             audio_signal[i] = asig;
             if live_video[i] < 0.20 {
                 // Static/menu frame: loud audio alone gets zero score.
                 combined[i] = 0.0;
             } else {
                 let synergy = (asig * vz).sqrt();
-                // Allow ADS gunfights / vocal climaxes on live video where
-                // localized motion is moderate rather than camera-whipping,
-                // while still discounting pure single-modality motion whips.
-                let audio_led = asig * live_video[i] * (0.42 + 0.58 * (vz / (vz + 0.75)));
-                let video_led = vz.min(asig * 1.15 + 0.08);
-                combined[i] = 0.48 * synergy + 0.40 * audio_led + 0.12 * video_led;
+                let audio_led = asig * live_video[i] * (0.58 + 0.42 * (vz / (vz + 0.65)));
+                let video_led = vz.min(asig * 0.85);
+                combined[i] = ((0.40 * synergy + 0.52 * audio_led + 0.08 * video_led) + ocr_boost)
+                    * ov_weight;
             }
         } else {
-            combined[i] = vz;
+            combined[i] = (vz + ocr_boost) * ov_weight;
         }
     }
 
@@ -1762,19 +1950,25 @@ fn analyze_features_masked(
         }
     }
 
-    // Merge adjacent arcs separated by <= 4.5 s (or <= 5.5 s if speech bridges
-    // the gap) unless separated by a dead static screen or a hard scene cut.
+    // Merge adjacent arcs separated by <= 5.5 s (or <= 6.5 s if speech bridges
+    // the gap) unless separated by a dead static screen, overlay transition, or
+    // a genuine quiet scene cut (bright mid-fight flashes/explosions should not
+    // split one engagement into two fragments).
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for (start, end) in raw_spans {
         if let Some(prev) = spans.last_mut() {
             let gap = start.saturating_sub(prev.1);
             let gap_static =
                 gap > 0 && static_frame[prev.1..start].iter().filter(|&&s| s).count() * 2 >= gap;
-            let gap_cut = scene_cut[prev.1..start].iter().any(|&c| c);
+            let gap_overlay = gap > 0 && overlay_frame[prev.1..start].iter().any(|&o| o);
+            let gap_has_cut = scene_cut[prev.1..start].iter().any(|&c| c);
+            let gap_active_combat =
+                gap > 0 && (prev.1..start).any(|j| ml_combat[j] >= 0.25 || audio_signal[j] >= 0.65);
+            let gap_cut = gap_has_cut && !gap_active_combat;
             let speech_bridged =
                 gap > 0 && vad[prev.1..start].iter().filter(|&&v| v > 0.25).count() * 3 >= gap;
-            let max_gap = if speech_bridged { 65 } else { 55 };
-            if gap <= max_gap && !gap_static && !gap_cut {
+            let max_gap = if speech_bridged { 30 } else { 22 };
+            if gap <= max_gap && !gap_static && !gap_overlay && !gap_cut {
                 prev.1 = prev.1.max(end);
                 continue;
             }
@@ -1804,6 +1998,32 @@ fn analyze_features_masked(
         let prominence = mean_arc - outside_baseline;
         let peak_prominence = peak - outside_baseline;
 
+        // Best 4.0 s sustained prominence window inside the arc (normalized by
+        // a fixed 40-bin window so multi-kill fights are not diluted by brief
+        // reload pauses while short 1.5-3.0 s pokes naturally score lower).
+        const SUSTAINED_WIN: usize = 40;
+        let best_win_sum = if core_len <= SUSTAINED_WIN {
+            slice
+                .iter()
+                .map(|&v| (f64::from(v) - outside_baseline).max(0.0))
+                .sum()
+        } else {
+            let mut rolling: f64 = slice[..SUSTAINED_WIN]
+                .iter()
+                .map(|&v| (f64::from(v) - outside_baseline).max(0.0))
+                .sum();
+            let mut best = rolling;
+            for j in SUSTAINED_WIN..core_len {
+                rolling += (f64::from(slice[j]) - outside_baseline).max(0.0);
+                rolling -= (f64::from(slice[j - SUSTAINED_WIN]) - outside_baseline).max(0.0);
+                if rolling > best {
+                    best = rolling;
+                }
+            }
+            best
+        };
+        let sustained_4s_prom = best_win_sum / SUSTAINED_WIN as f64;
+
         let audio_evidence = if has_audio {
             f64::from(audio_signal[core_start..core_end].iter().sum::<f32>()) / core_len as f64
         } else {
@@ -1825,6 +2045,17 @@ fn analyze_features_masked(
         } else {
             0.0
         };
+        let ocr_peak = f64::from(
+            ocr_event[core_start..core_end]
+                .iter()
+                .copied()
+                .fold(0.0_f32, f32::max),
+        );
+        let yamnet_peak = f64::from(
+            (core_start..core_end)
+                .map(|j| (ml_combat[j] + ml_reaction_near[j]).min(1.0))
+                .fold(0.0_f32, f32::max),
+        );
         let live_video_ratio = static_frame[core_start..core_end]
             .iter()
             .filter(|&&s| !s)
@@ -1837,8 +2068,8 @@ fn analyze_features_masked(
 
         let core_seconds = core_len as f64 * BIN_SECONDS;
         let fraction = core_seconds / total_duration;
-        let duration_weight = if core_seconds < 2.0 {
-            0.78 + 0.22 * (core_seconds / 2.0)
+        let duration_weight = if core_seconds < 3.5 {
+            0.64 + 0.36 * (core_seconds / 3.5)
         } else if core_seconds <= 35.0 {
             1.0
         } else {
@@ -1854,33 +2085,32 @@ fn analyze_features_masked(
         // Instant Replay buffer; discount it so complete engagements rank ahead.
         let core_start_sec = core_start as f64 * BIN_SECONDS;
         let edge_start_weight = if total_duration >= 60.0 && core_start_sec < 10.0 {
-            0.65
+            0.62
         } else if total_duration >= 60.0 && core_start_sec < 18.0 {
-            0.80
+            0.78
         } else {
             1.0
         };
-        // Smooth Instant Replay recency prior on long clips (>= 60 s): players
-        // typically save a replay shortly after the best moment, so late-clip
-        // engagements get a modest tie-breaker (stronger when launched via Quick
-        // Clip) while earlier dominant plays still win and remain clickable.
-        let recency_weight = if total_duration >= 60.0 {
+        // Neutral recency on manual Suggest highlight so mid-clip plays are not
+        // penalized behind post-death spectating; gentle tie-breaker only on
+        // explicit Quick Clip launches.
+        let recency_weight = if instant_replay && total_duration >= 60.0 {
             let mid_frac = ((core_start + core_end) as f64 * 0.5 * BIN_SECONDS / total_duration)
                 .clamp(0.0, 1.0);
-            if instant_replay {
-                0.80 + 0.45 * smoothstep(0.38, 0.88, mid_frac)
-            } else {
-                0.88 + 0.30 * smoothstep(0.42, 0.90, mid_frac)
-            }
+            0.94 + 0.14 * smoothstep(0.45, 0.90, mid_frac)
         } else {
             1.0
         };
         let vocal_bonus = 1.0 + 0.14 * vocal_evidence.min(1.5);
-        let raw_score = (0.62 * prominence + 0.38 * peak_prominence)
+        let ocr_bonus = 1.0 + 0.26 * ocr_peak.min(1.5);
+        let ml_bonus = 1.0 + 0.22 * yamnet_peak.min(1.0);
+        let raw_score = (0.15 * prominence + 0.55 * sustained_4s_prom + 0.30 * peak_prominence)
             * duration_weight
             * coverage_weight
             * edge_start_weight
-            * vocal_bonus;
+            * vocal_bonus
+            * ocr_bonus
+            * ml_bonus;
         let score = raw_score * recency_weight;
 
         candidates.push(CandidateArc {
@@ -1889,11 +2119,14 @@ fn analyze_features_masked(
             raw_score,
             score,
             prominence,
+            sustained_prom: sustained_4s_prom,
             peak_prominence,
             peak,
             audio_evidence,
             video_evidence,
             vocal_evidence,
+            ocr_peak,
+            yamnet_peak,
             live_video_ratio,
             arc_peak_rms_db,
         });
@@ -1918,20 +2151,21 @@ fn analyze_features_masked(
                 return Some("Activity occurred over mostly static frames");
             }
             if c.peak < 0.85 + short_bonus
-                || c.prominence < 0.28 + short_bonus * 0.5
+                || c.prominence.max(c.sustained_prom) < 0.28 + short_bonus * 0.5
                 || c.peak_prominence < 0.55 + short_bonus
             {
                 return Some("No moment stood out strongly above the rest of the section");
             }
-            // Require real audio dynamics PLUS localized visual contrast (accounting
-            // for solo no-mic gameplay where vocal_near == 0 scales audio_signal by 0.72),
-            // or a strong sustained audiovisual climax over live gameplay.
-            let bimodal = c.audio_evidence >= 0.35 && c.video_evidence >= 0.35;
+            // Require real audio dynamics PLUS localized visual contrast, a
+            // strong sustained audiovisual climax over live gameplay, OR a
+            // verified transient OCR gameplay-event confirmation.
+            let bimodal = c.audio_evidence >= 0.42 && c.video_evidence >= 0.35;
             let strong_visual_climax =
-                c.video_evidence >= 0.90 && c.audio_evidence >= 0.28 && c.live_video_ratio >= 0.85;
+                c.video_evidence >= 0.95 && c.audio_evidence >= 0.35 && c.live_video_ratio >= 0.85;
             let strong_live_climax =
-                c.audio_evidence >= 1.20 && c.video_evidence >= 0.15 && c.live_video_ratio >= 0.85;
-            if !bimodal && !strong_visual_climax && !strong_live_climax {
+                c.audio_evidence >= 1.05 && c.video_evidence >= 0.15 && c.live_video_ratio >= 0.85;
+            let ocr_confirmed = c.ocr_peak >= 0.90 && c.live_video_ratio >= 0.80;
+            if !bimodal && !strong_visual_climax && !strong_live_climax && !ocr_confirmed {
                 return Some("Activity lacked both audio and visual confirmation");
             }
         } else if c.peak < 1.35 || c.prominence < 0.50 || c.peak_prominence < 0.85 {
@@ -1971,15 +2205,26 @@ fn analyze_features_masked(
             break;
         }
         // Only add secondary suggestions when their intrinsic strength is
-        // genuinely competitive with the primary highlight, avoiding timeline
-        // clutter from minor skirmishes, ambient spikes, or truncated t=0 edges.
-        if let (Some(primary), Some(p_raw)) = (accepted.first(), primary_raw_score)
-            && (cand.score < (primary.score * 0.62).max(0.85)
-                || cand.raw_score < (p_raw * 0.78).max(0.85)
-                || cand.prominence < 0.50
-                || (has_audio && (cand.audio_evidence < 0.60 || cand.video_evidence < 0.60)))
-        {
-            continue;
+        // genuinely competitive with the primary highlight (or strongly
+        // confirmed by a transient OCR play event or YAMNet combat climax),
+        // avoiding timeline clutter from minor skirmishes or ambient spikes.
+        if let (Some(primary), Some(p_raw)) = (accepted.first(), primary_raw_score) {
+            let ocr_secondary =
+                cand.ocr_peak >= 0.85 && cand.score >= (primary.score * 0.38).max(0.72);
+            let ml_combat_secondary = cand.yamnet_peak >= 0.70
+                && cand.score >= (primary.score * 0.50).max(0.80)
+                && cand.prominence >= 0.55
+                && cand.audio_evidence >= 1.05
+                && cand.video_evidence >= 0.65;
+            if !ocr_secondary
+                && !ml_combat_secondary
+                && (cand.score < (primary.score * 0.55).max(0.85)
+                    || cand.raw_score < (p_raw * 0.70).max(0.85)
+                    || cand.prominence.max(cand.sustained_prom) < 0.48
+                    || (has_audio && (cand.audio_evidence < 0.60 || cand.video_evidence < 0.55)))
+            {
+                continue;
+            }
         }
         let cand_core_start_s = analyzed_start + cand.core_start as f64 * BIN_SECONDS;
         let cand_core_end_s = analyzed_start + cand.core_end as f64 * BIN_SECONDS;
@@ -1996,8 +2241,8 @@ fn analyze_features_masked(
         // finishes with the climax. Chain immediately preceding live action
         // arcs that do not collide with already-accepted highlights.
         if has_audio && total_duration >= 45.0 {
-            let max_chain_bins = ((total_duration * 0.45).min(45.0) / BIN_SECONDS).round() as usize;
-            let max_phase_gap_bins = if total_duration >= 90.0 { 220 } else { 140 };
+            let max_chain_bins = ((total_duration * 0.35).min(28.0) / BIN_SECONDS).round() as usize;
+            let max_phase_gap_bins = if total_duration >= 90.0 { 85 } else { 75 };
             let mut preceding: Vec<&CandidateArc> = candidates
                 .iter()
                 .filter(|c| {
@@ -2010,6 +2255,11 @@ fn analyze_features_masked(
                 .collect();
             preceding.sort_by(|a, b| b.core_end.cmp(&a.core_end));
             for prev in preceding {
+                // Do not chain a later arc backward into an opening-edge scrap
+                // from the start of a long rolling replay.
+                if total_duration >= 60.0 && prev.core_start < 60 && cand.core_start >= 150 {
+                    break;
+                }
                 let prev_start_s = analyzed_start + prev.core_start as f64 * BIN_SECONDS;
                 let cand_end_s = analyzed_start + cand.core_end as f64 * BIN_SECONDS;
                 if accepted
@@ -2033,10 +2283,70 @@ fn analyze_features_masked(
                         .count()
                         * 3
                         >= gap;
-                if gap_static {
+                let gap_dead_quiet = gap >= 40
+                    && audio_signal[prev.core_end..cand.core_start]
+                        .iter()
+                        .filter(|&&a| a < 0.12)
+                        .count()
+                        * 2
+                        >= gap;
+                let gap_overlay = gap > 0
+                    && overlay_frame[prev.core_end..cand.core_start]
+                        .iter()
+                        .any(|&l| l);
+                if gap_static || gap_dead_quiet || gap_overlay {
                     break;
                 }
                 cand.core_start = prev.core_start;
+            }
+
+            // Forward multi-phase chaining: when a second kill/climax follows
+            // within 6.5 s on live non-overlay video (e.g. a quick follow-up
+            // elimination in the same fight), keep both phases in one clip.
+            let max_fwd_gap_bins = 65_usize;
+            let mut following: Vec<&CandidateArc> = candidates
+                .iter()
+                .filter(|c| {
+                    c.core_start >= cand.core_end
+                        && c.arc_peak_rms_db >= MIN_AUDIBLE_ARC_PEAK_DB
+                        && c.live_video_ratio >= 0.80
+                        && (c.audio_evidence >= 0.40 || c.ocr_peak >= 0.85)
+                        && (c.video_evidence >= 0.40 || c.ocr_peak >= 0.85)
+                })
+                .collect();
+            following.sort_by_key(|a| a.core_start);
+            for next in following {
+                let next_end_s = analyzed_start + next.core_end as f64 * BIN_SECONDS;
+                let cand_start_s = analyzed_start + cand.core_start as f64 * BIN_SECONDS;
+                if accepted
+                    .iter()
+                    .any(|s| cand_start_s <= s.end + 2.0 && next_end_s >= s.start - 2.0)
+                {
+                    break;
+                }
+                let gap = next.core_start.saturating_sub(cand.core_end);
+                if gap > max_fwd_gap_bins {
+                    break;
+                }
+                let chained_len = next.core_end.saturating_sub(cand.core_start);
+                if chained_len > max_chain_bins {
+                    break;
+                }
+                let gap_static = gap > 0
+                    && static_frame[cand.core_end..next.core_start]
+                        .iter()
+                        .filter(|&&s| s)
+                        .count()
+                        * 3
+                        >= gap;
+                let gap_overlay = gap > 0
+                    && overlay_frame[cand.core_end..next.core_start]
+                        .iter()
+                        .any(|&l| l);
+                if gap_static || gap_overlay {
+                    break;
+                }
+                cand.core_end = next.core_end;
             }
         }
 
@@ -2049,6 +2359,7 @@ fn analyze_features_masked(
             &vad,
             &scene_cut,
             &static_frame,
+            &overlay_frame,
         );
 
         let start = snap_frame(analyzed_start + start_bin as f64 * BIN_SECONDS);
@@ -2258,28 +2569,70 @@ fn refine_boundaries(
     vad: &[f32],
     scene_cut: &[bool],
     static_frame: &[bool],
+    overlay_frame: &[bool],
 ) -> (usize, usize) {
     let total_bins = n as f64;
-    let ideal_lead = if total_bins >= 600.0 {
-        50_usize
-    } else {
-        (total_bins * 0.12).clamp(20.0, 40.0) as usize
-    };
-    let min_lead = 12_usize;
-    let mut max_lead = if total_bins >= 600.0 {
-        85_usize
-    } else {
-        65_usize
-    };
 
-    let nominal_start = core_start.saturating_sub(ideal_lead);
-    if vad[nominal_start.min(n - 1)] > 0.25 {
-        max_lead = max_lead.max(95);
+    // Buildup: walk backward from `core_start` across immediately preceding
+    // opening shots, approach audio, or setup speech (bridging brief <= 1.0 s
+    // pauses between an opening shot and the main core) so the highlight does
+    // not open mid-action on frame 1 (mirroring the aftermath extension below).
+    let mut resolved_start = core_start.min(n.saturating_sub(1));
+    let min_walk_start = resolved_start.saturating_sub(45);
+    while resolved_start > min_walk_start {
+        let prev = resolved_start - 1;
+        if overlay_frame[prev] || static_frame[prev] {
+            break;
+        }
+        if vad[prev] > 0.25 || combined[prev] > 0.28 || audio_signal[prev] > 0.50 {
+            resolved_start = prev;
+        } else {
+            let look_lo = prev.saturating_sub(10).max(min_walk_start);
+            let bridge_hit = (look_lo..prev).rev().find(|&j| {
+                !overlay_frame[j]
+                    && !static_frame[j]
+                    && (combined[j] > 0.34 || audio_signal[j] > 0.55)
+            });
+            if let Some(hit) = bridge_hit
+                && !(hit..prev).any(|j| overlay_frame[j] || static_frame[j])
+            {
+                resolved_start = hit;
+            } else {
+                break;
+            }
+        }
     }
 
-    let search_lo = core_start.saturating_sub(max_lead);
-    let search_hi = core_start.saturating_sub(min_lead).max(search_lo);
-    let ideal_start = core_start.saturating_sub(ideal_lead);
+    let (ideal_lead, min_lead, mut max_lead) = if total_bins >= 900.0 {
+        (65_usize, 38_usize, 100_usize)
+    } else if total_bins >= 600.0 {
+        (55_usize, 30_usize, 90_usize)
+    } else {
+        (
+            (total_bins * 0.12).clamp(25.0, 44.0) as usize,
+            20_usize,
+            70_usize,
+        )
+    };
+
+    let nominal_start = resolved_start.saturating_sub(ideal_lead);
+    if vad[nominal_start.min(n - 1)] > 0.25 {
+        max_lead = max_lead.max(115);
+    }
+
+    let mut search_lo = resolved_start.saturating_sub(max_lead);
+    let mut search_hi = resolved_start.saturating_sub(min_lead).max(search_lo);
+    let mut ideal_start = resolved_start.saturating_sub(ideal_lead);
+    // Do not pull a preceding death/spectator/menu overlay into the buildup.
+    if let Some(overlay_pos) = (search_lo..resolved_start)
+        .rev()
+        .find(|&t| overlay_frame[t])
+    {
+        let after_overlay = (overlay_pos + 1).min(resolved_start);
+        search_lo = search_lo.max(after_overlay);
+        search_hi = search_hi.max(search_lo);
+        ideal_start = ideal_start.clamp(search_lo, search_hi);
+    }
 
     let mut best_start = ideal_start;
     let mut best_start_cost = f64::INFINITY;
@@ -2287,13 +2640,27 @@ fn refine_boundaries(
         let speech_cut = f64::from(vad[t]);
         let pre_speech = if t > 0 { f64::from(vad[t - 1]) } else { 0.0 };
         let mid_phrase = (speech_cut * pre_speech).sqrt();
-        let activity = f64::from(combined[t]);
+        // Penalize starting directly on active gunfire or high energy over the
+        // opening 1.6 s so frame 1 gives a clean breath of visual buildup.
+        let win_end = (t + 16).min(n);
+        let opening_activity = (t..win_end)
+            .map(|j| f64::from(combined[j]).max(f64::from(audio_signal[j]) * 0.60))
+            .sum::<f64>()
+            / (win_end - t).max(1) as f64;
         let distance = (t as f64 - ideal_start as f64).abs() * BIN_SECONDS;
-        let cut_bonus = if scene_cut[t] { -0.85 } else { 0.0 };
-        let static_penalty = if static_frame[t] { 0.65 } else { 0.0 };
+        let cut_bonus = if scene_cut[t] && combined[t] < 0.25 && audio_signal[t] < 0.40 {
+            -0.65
+        } else {
+            0.0
+        };
+        let static_penalty = if static_frame[t] || overlay_frame[t] {
+            0.85
+        } else {
+            0.0
+        };
         let cost = 3.5 * speech_cut
             + 2.0 * mid_phrase
-            + 1.0 * activity
+            + 1.60 * opening_activity
             + 0.16 * distance
             + cut_bonus
             + static_penalty;
@@ -2303,15 +2670,17 @@ fn refine_boundaries(
         }
     }
     // Avoid leaving an awkward tiny < 1.5 s stub at the very start of the clip.
-    if best_start <= 15 && !static_frame[0] {
+    if best_start <= 15 && !static_frame[0] && !overlay_frame[0] {
         best_start = 0;
     }
 
     // Aftermath: let ongoing gunshots, vocal reactions, or secondary action
-    // resolve before placing the exit window.
+    // resolve before placing the exit window, stopping if a transient death or
+    // spectator letterbox overlay begins.
     let mut resolved_end = core_end.min(n);
     let max_extend = (core_end + 65).min(n);
     while resolved_end < max_extend
+        && !overlay_frame[resolved_end]
         && (vad[resolved_end] > 0.25
             || combined[resolved_end] > 0.40
             || audio_signal[resolved_end] > 0.55)
@@ -2319,17 +2688,32 @@ fn refine_boundaries(
         resolved_end += 1;
     }
 
-    let ideal_tail = (total_bins * 0.12).clamp(25.0, 50.0) as usize;
-    let min_tail = 15_usize;
-    let mut max_tail = 70_usize;
+    let core_len_bins = core_end.saturating_sub(core_start);
+    let ideal_tail = if core_len_bins >= 100 {
+        24_usize
+    } else {
+        (total_bins * 0.12).clamp(25.0, 45.0) as usize
+    };
+    let min_tail = 12_usize;
+    let mut max_tail = if core_len_bins >= 100 {
+        42_usize
+    } else {
+        65_usize
+    };
     let nominal_end = (resolved_end + ideal_tail).min(n);
     if nominal_end < n && vad[nominal_end.saturating_sub(1)] > 0.25 {
         max_tail = 95;
     }
 
-    let end_lo = (resolved_end + min_tail).min(n);
-    let end_hi = (resolved_end + max_tail).min(n);
-    let ideal_end = (resolved_end + ideal_tail).min(n);
+    let mut end_lo = (resolved_end + min_tail).min(n);
+    let mut end_hi = (resolved_end + max_tail).min(n);
+    let mut ideal_end = (resolved_end + ideal_tail).min(n);
+    if let Some(overlay_at) = (resolved_end..end_hi).find(|&t| overlay_frame[t]) {
+        // Stop cleanly right at the transition into a death/spectator overlay.
+        end_hi = overlay_at.max(resolved_end + 3).min(n);
+        end_lo = end_lo.min(end_hi);
+        ideal_end = ideal_end.min(end_hi);
+    }
 
     let mut best_end = ideal_end;
     let mut best_end_cost = f64::INFINITY;
@@ -2340,9 +2724,18 @@ fn refine_boundaries(
         let mid_phrase = (speech_cut * next_speech).sqrt();
         let activity = f64::from(combined[idx]).max(f64::from(audio_signal[idx]) * 0.65);
         let distance = (t as f64 - ideal_end as f64).abs() * BIN_SECONDS;
-        let cut_bonus = if t < n && scene_cut[t] { -0.85 } else { 0.0 };
-        let cost =
-            4.0 * speech_cut + 2.2 * mid_phrase + 1.3 * activity + 0.15 * distance + cut_bonus;
+        let cut_bonus = if t < n && (scene_cut[t] || overlay_frame[t]) {
+            -0.85
+        } else {
+            0.0
+        };
+        let overlay_penalty = if overlay_frame[idx] { 1.25 } else { 0.0 };
+        let cost = 4.0 * speech_cut
+            + 2.2 * mid_phrase
+            + 1.3 * activity
+            + 0.15 * distance
+            + cut_bonus
+            + overlay_penalty;
         if cost < best_end_cost {
             best_end_cost = cost;
             best_end = t;
@@ -2350,7 +2743,7 @@ fn refine_boundaries(
     }
     // Avoid shaving off only a tiny < 2.5 s tail at the very end of the clip
     // (especially important for Instant Replay clips saved right after an event).
-    if n.saturating_sub(best_end) <= 25 && !static_frame[n - 1] {
+    if n.saturating_sub(best_end) <= 25 && !static_frame[n - 1] && !overlay_frame[n - 1] {
         best_end = n;
     }
 
@@ -2490,6 +2883,7 @@ mod tests {
                 color_flash: 0.0,
                 hud_burst: 0.0,
                 center_focus: 0.0,
+                letterboxed: false,
                 scene_cut: false,
                 static_frame: false,
             };
@@ -2888,6 +3282,193 @@ mod tests {
         assert!(
             primary.start >= 135.0,
             "Late replay engagement should win tie-breaker: {primary:?}"
+        );
+    }
+
+    #[test]
+    fn discounts_transient_letterbox_overlays_and_stops_boundary_before_overlay() {
+        let n = 1200; // 120 s
+        let mut audio = calm_audio(n);
+        let mut video = calm_video(n);
+        // Real gameplay fight at 40..50 s.
+        for i in 400..500 {
+            audio[i].rms_db = -13.0;
+            audio[i].flux = 0.24;
+            video[i].global_diff = 0.15;
+            video[i].local_action = 0.20;
+        }
+        // Death/spectator letterbox overlay from 52..120 s with a loud
+        // spectator/menu spike at 90..100 s.
+        for v in &mut video[520..n] {
+            v.letterboxed = true;
+            v.global_diff = 0.12;
+            v.local_action = 0.14;
+        }
+        for i in 900..1000 {
+            audio[i].rms_db = -10.0;
+            audio[i].flux = 0.28;
+            video[i].local_action = 0.26;
+        }
+        let report = analyze_features(&[audio], &video, 0.0, 120.0, fps30());
+        let primary = report
+            .suggestion
+            .expect("Expected real gameplay highlight before spectator overlay");
+        assert_eq!(
+            report.suggestions.len(),
+            1,
+            "Transient letterboxed spectator segment must not be suggested: {:?}",
+            report.suggestions
+        );
+        assert!(
+            primary.start <= 40.0 && primary.end <= 53.0,
+            "Boundary should bracket 40..50 s fight and stop before 52 s overlay: {primary:?}"
+        );
+    }
+
+    #[test]
+    fn preserves_full_length_letterboxed_21_9_recordings() {
+        let n = 600; // 60 s
+        let mut audio = calm_audio(n);
+        let mut video = calm_video(n);
+        for v in &mut video {
+            v.letterboxed = true;
+        }
+        for i in 280..360 {
+            audio[i].rms_db = -12.0;
+            audio[i].flux = 0.25;
+            video[i].global_diff = 0.15;
+            video[i].local_action = 0.22;
+        }
+        let report = analyze_features(&[audio], &video, 0.0, 60.0, fps30());
+        let primary = report
+            .suggestion
+            .expect("Full-length 21:9 letterboxed video must still detect highlights");
+        assert!(
+            primary.start <= 28.0 && primary.end >= 36.0,
+            "Expected highlight around 28..36 s in 21:9 recording: {primary:?}"
+        );
+    }
+
+    #[test]
+    fn ocr_play_confirmation_lifts_quiet_play_and_suppresses_spectator_overlay() {
+        let n = 1200; // 120 s
+        let mut audio = calm_audio(n);
+        let mut video = calm_video(n);
+        // Subtle play at 35..43 s (moderate audio + live motion + OCR ELIMINATED).
+        for i in 350..430 {
+            audio[i].rms_db = -21.0;
+            audio[i].flux = 0.08;
+            video[i].global_diff = 0.12;
+            video[i].local_action = 0.10;
+        }
+        // Loud false spike at 80..90 s during OCR-detected SPECTATING overlay.
+        for i in 800..900 {
+            audio[i].rms_db = -10.0;
+            audio[i].flux = 0.28;
+            video[i].global_diff = 0.16;
+            video[i].local_action = 0.24;
+        }
+        let mut ocr = crate::ocr_scan::OcrTimeline {
+            event_signal: vec![0.0; n],
+            negative_overlay: vec![false; n],
+        };
+        for slot in &mut ocr.event_signal[380..425] {
+            *slot = 1.4;
+        }
+        for slot in &mut ocr.negative_overlay[700..n] {
+            *slot = true;
+        }
+        let report = analyze_features_full(
+            &[audio],
+            &video,
+            None,
+            Some(&ocr),
+            None,
+            0.0,
+            120.0,
+            fps30(),
+            false,
+        );
+        let primary = report
+            .suggestion
+            .expect("Expected OCR-confirmed play at 35..43 s");
+        assert_eq!(report.suggestions.len(), 1);
+        assert!(
+            primary.start <= 38.0 && primary.end <= 52.0,
+            "Expected play at 35..43 s and suppression of spectator overlay: {primary:?}"
+        );
+    }
+
+    #[test]
+    fn yamnet_combat_outranks_equal_loudness_mundane_noise() {
+        let n = 1200; // 120 s
+        let mut audio = calm_audio(n);
+        let mut video = calm_video(n);
+        // Two equal-DSP arcs: mundane looting/wind at 30..36 s vs gunfire at 80..86 s.
+        for &(lo, hi) in &[(300, 360), (800, 860)] {
+            for i in lo..hi {
+                audio[i].rms_db = -13.0;
+                audio[i].flux = 0.22;
+                video[i].global_diff = 0.14;
+                video[i].local_action = 0.18;
+            }
+        }
+        let mut ym = crate::yamnet::YamnetTimeline {
+            combat_prob: vec![0.0; n],
+            reaction_prob: vec![0.0; n],
+            mundane_prob: vec![0.0; n],
+        };
+        for slot in &mut ym.mundane_prob[300..360] {
+            *slot = 0.85;
+        }
+        for slot in &mut ym.combat_prob[800..860] {
+            *slot = 0.90;
+        }
+        let report = analyze_features_full(
+            &[audio],
+            &video,
+            None,
+            None,
+            Some(&ym),
+            0.0,
+            120.0,
+            fps30(),
+            false,
+        );
+        let primary = report
+            .suggestion
+            .expect("Expected YAMNet-confirmed highlight");
+        assert!(
+            primary.start >= 72.0,
+            "YAMNet combat arc should outrank mundane noise arc: {primary:?}"
+        );
+    }
+
+    #[test]
+    fn start_boundary_preserves_buildup_before_opening_action_and_flashes() {
+        let n = 1200; // 120 s
+        let mut audio = calm_audio(n);
+        let mut video = calm_video(n);
+        // Subtle opening approach/shots at 57..60 s followed by main climax at 60..67 s,
+        // plus a bright flash/scene_cut right at 59.0 s that must not pull the start forward.
+        for i in 570..600 {
+            audio[i].rms_db = -17.0;
+            audio[i].flux = 0.14;
+            video[i].global_diff = 0.09;
+            video[i].local_action = 0.08;
+        }
+        video[590].scene_cut = true;
+        for i in 600..670 {
+            audio[i].rms_db = -11.0;
+            audio[i].flux = 0.28;
+            video[i].global_diff = 0.16;
+            video[i].local_action = 0.22;
+        }
+        let report = analyze_features(&[audio], &video, 0.0, 120.0, fps30());
+        let primary = report.suggestion.expect("Expected highlight");
+        assert!(
+            primary.start <= 54.0,
+            "Expected >= 3 s calm buildup before 57 s opening action: {primary:?}"
         );
     }
 }

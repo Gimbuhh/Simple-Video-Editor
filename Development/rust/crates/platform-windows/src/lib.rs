@@ -1,9 +1,13 @@
 //! Windows UI/file-system boundary. Editor rules remain outside this crate.
 mod diagnostics;
 mod display;
+mod ocr;
+mod ort;
 mod shell_com;
 pub use diagnostics::trace_verification_crashes;
 pub use display::{DisplayColor, display_color};
+pub use ocr::{OcrSession, OcrTextLine};
+pub use ort::{OrtFloatTensor, OrtSession};
 pub use shell_com::{choose_folder, create_shortcut, read_shortcut_target};
 use std::{
     io,

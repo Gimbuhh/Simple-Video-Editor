@@ -1,4 +1,4 @@
-param([string]$PackagePath,[switch]$Desktop,[switch]$Extended)
+﻿param([string]$PackagePath,[switch]$Desktop,[switch]$Extended)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'project-paths.ps1')
 . (Join-Path $PSScriptRoot 'rust-environment.ps1')
@@ -16,7 +16,9 @@ $editorPortableExe=Join-Path $editorPortableApp 'Simple Video Editor.exe'
 $editorPortablePins=Get-Content (Join-Path $PSScriptRoot 'dependencies.json') -Raw | ConvertFrom-Json
 foreach($editorPortableFile in $editorPortablePins.FfmpegFiles.psobject.Properties){if((Get-FileHash -LiteralPath (Join-Path $editorPortableApp "bin/$($editorPortableFile.Name)") -Algorithm SHA256).Hash -ine $editorPortableFile.Value){throw 'Relocated native checksum mismatch.'}}
 if((Get-FileHash -LiteralPath (Join-Path $editorPortableApp 'bin/libmpv-2.dll') -Algorithm SHA256).Hash -ine $editorPortablePins.MpvLibrarySha256){throw 'Relocated playback checksum mismatch.'}
-$editorPortableExpected=@('libmpv-2.dll')+@($editorPortablePins.FfmpegFiles.psobject.Properties.Name)
+if((Get-FileHash -LiteralPath (Join-Path $editorPortableApp 'bin/onnxruntime.dll') -Algorithm SHA256).Hash -ine $editorPortablePins.OnnxRuntimeLibrarySha256){throw 'Relocated ONNX Runtime checksum mismatch.'}
+if((Get-FileHash -LiteralPath (Join-Path $editorPortableApp 'bin/yamnet.onnx') -Algorithm SHA256).Hash -ine $editorPortablePins.YamnetSha256){throw 'Relocated YAMNet checksum mismatch.'}
+$editorPortableExpected=@('libmpv-2.dll','onnxruntime.dll','yamnet.onnx')+@($editorPortablePins.FfmpegFiles.psobject.Properties.Name)
 $editorPortableActual=@(Get-ChildItem -LiteralPath (Join-Path $editorPortableApp 'bin') | Select-Object -ExpandProperty Name)
 if(@(Compare-Object $editorPortableExpected $editorPortableActual).Count){throw 'bin must contain only the pinned media binaries.'}
 if(Get-ChildItem -LiteralPath $editorPortableApp -Recurse -File | Where-Object Name -Match '^(hostfxr|hostpolicy|coreclr|clrjit|PresentationFramework|SimpleVideoEditor\.dll)'){throw 'Rust portable package contains a .NET runtime or legacy app.'}

@@ -2,7 +2,9 @@
 mod cache;
 mod export;
 mod highlight;
+mod ocr_scan;
 mod tone_mapping;
+mod yamnet;
 use editor_core::{FrameRate, SourceId};
 pub use export::*;
 pub use highlight::*;
