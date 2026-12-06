@@ -1088,10 +1088,18 @@ impl EditorApp {
                 egui::StrokeKind::Inside,
             );
             if s_rect.width() >= 28.0 {
-                let badge_rect = Rect::from_min_size(
-                    Pos2::new(s_rect.left() + 5.0, s_rect.top() + 5.0),
-                    Vec2::new(22.0, 16.0),
-                );
+                let badge_x = s_rect.left() + 5.0;
+                let badge_y = if badge_x < video.left() + 230.0 {
+                    if !separated {
+                        audio.top() + 4.0
+                    } else {
+                        video.top() + 23.0
+                    }
+                } else {
+                    s_rect.top() + 5.0
+                };
+                let badge_rect =
+                    Rect::from_min_size(Pos2::new(badge_x, badge_y), Vec2::new(22.0, 16.0));
                 cp.rect_filled(
                     badge_rect,
                     4.0,
@@ -1209,10 +1217,18 @@ impl EditorApp {
             egui::StrokeKind::Inside,
         );
         if active.items.len() > 1 && kept.width() >= 42.0 {
-            let badge_rect = Rect::from_min_size(
-                Pos2::new(kept.left() + 12.0, kept.top() + 5.0),
-                Vec2::new(22.0, 16.0),
-            );
+            let badge_x = kept.left() + 12.0;
+            let badge_y = if badge_x < video.left() + 230.0 {
+                if !separated {
+                    audio.top() + 4.0
+                } else {
+                    video.top() + 23.0
+                }
+            } else {
+                kept.top() + 5.0
+            };
+            let badge_rect =
+                Rect::from_min_size(Pos2::new(badge_x, badge_y), Vec2::new(22.0, 16.0));
             cp.rect_filled(
                 badge_rect,
                 4.0,

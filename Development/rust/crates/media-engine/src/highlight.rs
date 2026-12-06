@@ -35,7 +35,7 @@ const MAX_ANALYZED_SECONDS: f64 = 4.0 * 3600.0;
 const MIN_ANALYZED_SECONDS: f64 = 15.0;
 const MIN_AUDIBLE_TRACK_P95_DB: f32 = -34.0;
 const MIN_AUDIBLE_ARC_PEAK_DB: f32 = -28.0;
-const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v3.0";
+const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v3.1";
 const MAX_SUGGESTIONS: usize = 4;
 const ACTIVITY_CURVE_SAMPLES: usize = 160;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
@@ -1259,12 +1259,15 @@ fn compute_video_bin_rgb(
 
             let p_sat = pr.max(pg).max(pb) - pr.min(pg).min(pb);
             let c_sat = cr.max(cg).max(cb) - cr.min(cg).min(cb);
-            if c_sat >= 72 && cy >= 50 && c_sat > p_sat.saturating_add(38) {
+            // Require luminous vivid spikes (hitmarkers, shield breaks, muzzle/ability
+            // flashes, kill banners) so panning from gray rocks onto green grass or sky
+            // does not trigger false chroma bursts.
+            if c_sat >= 85 && cy >= 130 && c_sat > p_sat.saturating_add(45) {
                 vivid_spike_pixels += 1;
             }
             if is_hud_block(bx, by) {
                 hud_total_pixels += 1;
-                if diff >= 36 && (c_sat >= 65 || cy >= 195) {
+                if diff >= 40 && ((c_sat >= 80 && cy >= 120) || cy >= 210) {
                     hud_crisp_pixels += 1;
                 }
             }
@@ -1312,18 +1315,35 @@ fn compute_video_bin_rgb(
         .copied()
         .unwrap_or(median_block);
 
+    // Pan-stability damping: when the outer border moves rapidly (sprinting,
+    // turning, camera whip), damp center/HUD scores so scrolling scenery behind
+    // the HUD does not impersonate combat/elimination popups.
+    let pan_stability = if outer_median > 0.08 {
+        (0.08 / outer_median).clamp(0.28, 1.0)
+    } else {
+        1.0
+    };
+
     center_vals.sort_by(|a, b| b.total_cmp(a));
     let center_top =
         center_vals.iter().take(3).sum::<f32>() / (center_vals.len().clamp(1, 3) as f32);
-    let center_focus = (center_top - 1.05 * outer_median).max(0.0);
+    let center_focus = (center_top - 1.05 * outer_median).max(0.0) * pan_stability;
 
     hud_excess.sort_by(|a, b| b.total_cmp(a));
     let hud_top = hud_excess.iter().take(2).sum::<f32>() / (hud_excess.len().clamp(1, 2) as f32);
     let hud_vivid_ratio = hud_crisp_pixels as f32 / (hud_total_pixels.max(1) as f32);
-    let hud_burst = hud_top + 0.40 * hud_vivid_ratio;
+    let hud_burst = (hud_top + 0.38 * hud_vivid_ratio) * pan_stability;
 
     let luma_flash = (curr_bright - prev_bright).max(0.0);
-    let color_flash = vivid_spike_pixels as f32 / pixel_count;
+    let raw_color_flash = vivid_spike_pixels as f32 / pixel_count;
+    // A localized flash affects a subset of the frame; if > 22% of the entire
+    // frame simultaneously jumps in saturation, it is usually a scenery/camera
+    // transition (e.g. exiting indoors onto sunlit grass/sky).
+    let color_flash = if raw_color_flash > 0.22 {
+        raw_color_flash * (0.22 / raw_color_flash).powi(2)
+    } else {
+        raw_color_flash
+    };
     let local_spike = (top_mean - 1.05 * median_block).max(0.0);
     // Damp pure whole-screen camera whips so steady-aim duels with crisp
     // hitmarkers/HUD banners aren't outscored by chaotic sprinting or spinning.
@@ -1334,8 +1354,8 @@ fn compute_video_bin_rgb(
     };
     let local_action = local_spike
         + 0.08 * global_diff * whip_damp
-        + 0.55 * luma_flash
-        + 0.90 * color_flash
+        + 0.60 * luma_flash
+        + 0.85 * color_flash
         + 0.55 * center_focus
         + 0.50 * hud_burst;
 
@@ -1529,6 +1549,7 @@ fn compute_audio_bin(
 struct CandidateArc {
     core_start: usize,
     core_end: usize,
+    raw_score: f64,
     score: f64,
     prominence: f64,
     peak_prominence: f64,
@@ -1671,13 +1692,13 @@ fn analyze_features_masked(
     let video_z = if has_crisp_features {
         let crisp_smooth = smooth_triangular(&crisp_clean, 7);
         let crisp_z = match decoded_mask {
-            Some(mask) => robust_positive_z_masked(&crisp_smooth, mask, 0.006),
-            None => robust_positive_z(&crisp_smooth, 0.006),
+            Some(mask) => robust_positive_z_masked(&crisp_smooth, mask, 0.015),
+            None => robust_positive_z(&crisp_smooth, 0.015),
         };
         action_z
             .iter()
             .zip(&crisp_z)
-            .map(|(&a, &c)| 0.62 * a + 0.38 * c)
+            .map(|(&a, &c)| 0.68 * a + 0.32 * c)
             .collect()
     } else {
         action_z
@@ -1831,7 +1852,7 @@ fn analyze_features_masked(
         if outside.len() < 15 {
             continue;
         }
-        let outside_baseline = f64::from(percentile(&outside, 0.65));
+        let outside_baseline = f64::from(percentile(&outside, 0.72));
         let slice = &combined[core_start..core_end];
         let peak = f64::from(slice.iter().copied().fold(0.0_f32, f32::max));
         let mean_arc = f64::from(slice.iter().sum::<f32>()) / core_len as f64;
@@ -1887,10 +1908,10 @@ fn analyze_features_masked(
         // is often the tail of an earlier unrelated event cut off by the rolling
         // Instant Replay buffer; discount it so complete engagements rank ahead.
         let core_start_sec = core_start as f64 * BIN_SECONDS;
-        let edge_start_weight = if total_duration >= 60.0 && core_start_sec < 6.0 {
-            0.70
-        } else if total_duration >= 60.0 && core_start_sec < 12.0 {
-            0.84
+        let edge_start_weight = if total_duration >= 60.0 && core_start_sec < 10.0 {
+            0.65
+        } else if total_duration >= 60.0 && core_start_sec < 18.0 {
+            0.80
         } else {
             1.0
         };
@@ -1902,24 +1923,25 @@ fn analyze_features_masked(
             let mid_frac = ((core_start + core_end) as f64 * 0.5 * BIN_SECONDS / total_duration)
                 .clamp(0.0, 1.0);
             if instant_replay {
-                0.84 + 0.40 * smoothstep(0.35, 0.88, mid_frac)
+                0.80 + 0.45 * smoothstep(0.38, 0.88, mid_frac)
             } else {
-                0.92 + 0.24 * smoothstep(0.40, 0.90, mid_frac)
+                0.88 + 0.30 * smoothstep(0.42, 0.90, mid_frac)
             }
         } else {
             1.0
         };
         let vocal_bonus = 1.0 + 0.14 * vocal_evidence.min(1.5);
-        let score = (0.62 * prominence + 0.38 * peak_prominence)
+        let raw_score = (0.62 * prominence + 0.38 * peak_prominence)
             * duration_weight
             * coverage_weight
             * edge_start_weight
-            * recency_weight
             * vocal_bonus;
+        let score = raw_score * recency_weight;
 
         candidates.push(CandidateArc {
             core_start,
             core_end,
+            raw_score,
             score,
             prominence,
             peak_prominence,
@@ -1996,11 +2018,23 @@ fn analyze_features_masked(
     // 7b & 8. Select up to MAX_SUGGESTIONS distinct, non-overlapping refined
     //         highlights (keeping the highest-scoring pick as primary).
     let mut accepted: Vec<HighlightSuggestion> = Vec::new();
+    let mut primary_raw_score: Option<f64> = None;
     let mut first_reject_reason: Option<&'static str> = None;
 
     for mut cand in qualifying {
         if accepted.len() >= MAX_SUGGESTIONS {
             break;
+        }
+        // Only add secondary suggestions when their intrinsic strength is
+        // genuinely competitive with the primary highlight, avoiding timeline
+        // clutter from minor skirmishes, ambient spikes, or truncated t=0 edges.
+        if let (Some(primary), Some(p_raw)) = (accepted.first(), primary_raw_score)
+            && (cand.score < (primary.score * 0.62).max(0.85)
+                || cand.raw_score < (p_raw * 0.78).max(0.85)
+                || cand.prominence < 0.50
+                || (has_audio && (cand.audio_evidence < 0.60 || cand.video_evidence < 0.60)))
+        {
+            continue;
         }
         let cand_core_start_s = analyzed_start + cand.core_start as f64 * BIN_SECONDS;
         let cand_core_end_s = analyzed_start + cand.core_end as f64 * BIN_SECONDS;
@@ -2086,6 +2120,11 @@ fn analyze_features_masked(
                 .get_or_insert("Highlight spans nearly the entire section; no trim suggested");
             continue;
         }
+        // On long replays (>= 60 s), skip secondary suggestions anchored to the
+        // very start of the rolling buffer (truncated remnants of an earlier fight).
+        if !accepted.is_empty() && total_duration >= 60.0 && start <= analyzed_start + 3.0 {
+            continue;
+        }
         if accepted
             .iter()
             .any(|s| start < s.end + 1.5 && end > s.start - 1.5)
@@ -2096,6 +2135,9 @@ fn analyze_features_masked(
         let start_speech_level = f64::from(vad[start_bin.min(n - 1)]);
         let end_speech_level = f64::from(vad[end_bin.saturating_sub(1).min(n - 1)]);
 
+        if primary_raw_score.is_none() {
+            primary_raw_score = Some(cand.raw_score);
+        }
         accepted.push(HighlightSuggestion {
             start,
             end,
@@ -2222,14 +2264,17 @@ fn derive_audio_curves(track: &[AudioBin], n: usize) -> (Vec<f32>, Vec<f32>, Vec
 
     let mut audio_z = vec![0.0_f32; n];
     for i in 0..n {
+        // Penalize steady broadband noise (fan/wind/static hum) with high spectral
+        // flatness AND low spectral onset flux, while preserving broadband combat
+        // transients (gunshots, explosions, shield cracks) that carry strong flux.
         let flatness_penalty = track.get(i).map_or(1.0, |b| {
-            if b.flatness <= 0.42 {
-                1.0
+            if b.flatness > 0.58 && flux_z[i] < 1.2 {
+                0.48
             } else {
-                (1.0 - (b.flatness - 0.42) * 2.2).clamp(0.42, 1.0)
+                1.0
             }
         });
-        audio_z[i] = (0.38 * rms_z[i] + 0.47 * flux_z[i] + 0.15 * low_z[i]) * flatness_penalty;
+        audio_z[i] = (0.42 * rms_z[i] + 0.43 * flux_z[i] + 0.15 * low_z[i]) * flatness_penalty;
     }
 
     let speech_rms: Vec<f32> = (0..n)
@@ -2270,13 +2315,21 @@ fn refine_boundaries(
     static_frame: &[bool],
 ) -> (usize, usize) {
     let total_bins = n as f64;
-    let ideal_lead = (total_bins * 0.12).clamp(20.0, 40.0) as usize;
+    let ideal_lead = if total_bins >= 600.0 {
+        50_usize
+    } else {
+        (total_bins * 0.12).clamp(20.0, 40.0) as usize
+    };
     let min_lead = 12_usize;
-    let mut max_lead = 65_usize;
+    let mut max_lead = if total_bins >= 600.0 {
+        85_usize
+    } else {
+        65_usize
+    };
 
     let nominal_start = core_start.saturating_sub(ideal_lead);
     if vad[nominal_start.min(n - 1)] > 0.25 {
-        max_lead = 85;
+        max_lead = max_lead.max(95);
     }
 
     let search_lo = core_start.saturating_sub(max_lead);
