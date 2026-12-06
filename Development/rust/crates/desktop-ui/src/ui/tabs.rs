@@ -307,6 +307,7 @@ impl EditorApp {
                                 range_end: Some(source.duration),
                                 audio_stream: 0,
                                 low_priority: true,
+                                instant_replay: true,
                             };
                             match tools.suggest_highlight(&source, options, &cancel) {
                                 Ok(report) => {

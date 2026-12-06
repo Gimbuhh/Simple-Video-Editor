@@ -766,7 +766,7 @@ impl EditorApp {
                                             )
                                             .clicked()
                                         {
-                                            self.request_highlight(clip.id, false, false);
+                                            self.request_highlight(clip.id, false, false, false);
                                             ui.close();
                                         }
                                         if ui

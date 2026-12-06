@@ -83,6 +83,7 @@ fn run() -> media_engine::Result<()> {
     let mut inputs = Vec::new();
     let mut json_out: Option<PathBuf> = None;
     let mut low_priority = false;
+    let mut instant_replay = false;
     let mut range_start = 0.0_f64;
     let mut range_end: Option<f64> = None;
 
@@ -94,6 +95,7 @@ fn run() -> media_engine::Result<()> {
                 json_out = Some(PathBuf::from(target));
             }
             "--low-priority" => low_priority = true,
+            "--instant-replay" => instant_replay = true,
             "--start" => {
                 let v = args.next().ok_or("Missing seconds after --start")?;
                 range_start = v.to_string_lossy().parse()?;
@@ -104,7 +106,7 @@ fn run() -> media_engine::Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: sve-highlight [--low-priority] [--start <sec>] [--end <sec>] [--json-out <file>] <recording-or-dir>..."
+                    "Usage: sve-highlight [--low-priority] [--instant-replay] [--start <sec>] [--end <sec>] [--json-out <file>] <recording-or-dir>..."
                 );
                 return Ok(());
             }
@@ -114,7 +116,7 @@ fn run() -> media_engine::Result<()> {
 
     if inputs.is_empty() {
         return Err(
-            "Usage: sve-highlight [--low-priority] [--start <sec>] [--end <sec>] [--json-out <file>] <recording-or-dir>..."
+            "Usage: sve-highlight [--low-priority] [--instant-replay] [--start <sec>] [--end <sec>] [--json-out <file>] <recording-or-dir>..."
                 .into(),
         );
     }
@@ -147,6 +149,7 @@ fn run() -> media_engine::Result<()> {
             range_end,
             audio_stream: 0,
             low_priority,
+            instant_replay,
         };
         let report = match tools.suggest_highlight(&source, options, &cancel) {
             Ok(r) => r,

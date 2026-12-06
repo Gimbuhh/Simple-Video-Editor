@@ -30,6 +30,7 @@ pub(super) struct ActiveHighlight {
     pub clip_out: f64,
     pub items: Vec<HighlightRange>,
     pub selected: usize,
+    pub activity_curve: Vec<u8>,
     pub drag: Option<u8>, // 1 = start boundary, 2 = end boundary
 }
 
@@ -83,6 +84,7 @@ impl ActiveHighlight {
             clip_out,
             items,
             selected,
+            activity_curve: report.activity_curve.clone(),
             drag: None,
         })
     }
@@ -180,6 +182,7 @@ impl EditorApp {
         clip_id: ClipId,
         low_priority: bool,
         auto_apply: bool,
+        instant_replay: bool,
     ) {
         let Some(tools) = self.tools.clone() else {
             return;
@@ -236,6 +239,7 @@ impl EditorApp {
             range_end: Some(clip.source_out),
             audio_stream,
             low_priority,
+            instant_replay,
         };
         self.jobs.push(std::thread::spawn(move || {
             let result = tools
@@ -880,7 +884,7 @@ impl EditorApp {
             if suggest.clicked()
                 && let Some(clip) = self.highlight_target_clip()
             {
-                self.request_highlight(clip.id, false, false);
+                self.request_highlight(clip.id, false, false, false);
             }
         }
     }
@@ -981,6 +985,58 @@ impl EditorApp {
                 },
                 excluded_tint,
             );
+        }
+
+        // Subtle audiovisual activity sparkline along the bottom edge of the
+        // video strip so every excitement peak across the clip stays readable
+        // even inside dimmed regions.
+        if !active.activity_curve.is_empty() && video.width() >= 48.0 {
+            let band_h = 13.0_f32;
+            let band =
+                Rect::from_min_max(Pos2::new(video.left(), video.bottom() - band_h), video.max);
+            let band_clip = band.intersect(visible);
+            if band_clip.width() > 0.0 && band_clip.height() > 0.0 {
+                let bp = painter.with_clip_rect(band_clip);
+                bp.rect_filled(
+                    band,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(8, 10, 14, (125.0 * reveal_t) as u8),
+                );
+                let count = active.activity_curve.len();
+                let step_w = video.width() / count as f32;
+                let mut line_pts: Vec<Pos2> = Vec::with_capacity(count);
+                for (i, &sample) in active.activity_curve.iter().enumerate() {
+                    let x0 = video.left() + i as f32 * step_w;
+                    let x1 = (x0 + step_w).max(x0 + 1.0);
+                    if x1 < visible.left() - step_w - 2.0 || x0 > visible.right() + step_w + 2.0 {
+                        continue;
+                    }
+                    let norm = f32::from(sample) / 255.0;
+                    let h = if sample > 0 {
+                        (norm.powf(0.85) * (band_h - 2.0)).max(1.0)
+                    } else {
+                        0.0
+                    };
+                    let y = band.bottom() - h;
+                    let xc = 0.5 * (x0 + x1);
+                    if h > 0.0 {
+                        let inside = xc >= prop_left && xc <= prop_right;
+                        let fill_alpha = if inside { 0.32 } else { 0.17 };
+                        bp.rect_filled(
+                            Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, band.bottom())),
+                            0.0,
+                            theme::SUGGEST.gamma_multiply(fill_alpha * reveal_t),
+                        );
+                    }
+                    line_pts.push(Pos2::new(xc, y));
+                }
+                if line_pts.len() >= 2 {
+                    bp.add(egui::Shape::line(
+                        line_pts,
+                        Stroke::new(1.25, theme::SUGGEST.gamma_multiply(0.72 * reveal_t)),
+                    ));
+                }
+            }
         }
 
         // Paint non-selected highlight suggestions as clickable amber regions

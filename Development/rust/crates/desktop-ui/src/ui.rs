@@ -1367,7 +1367,12 @@ impl EditorApp {
                             self.selected = Some(clip.id);
                             self.selected_audio = None;
                             self.library_preview = false;
-                            self.request_highlight(clip.id, self.background_launch, auto_apply);
+                            self.request_highlight(
+                                clip.id,
+                                self.background_launch,
+                                auto_apply,
+                                true,
+                            );
                         }
                     }
                     if !self.background_launch {

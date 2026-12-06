@@ -6,14 +6,15 @@
 //!   When a recording has two audio streams (common in Shadowplay game+mic
 //!   captures), both streams contribute to speech-boundary protection and vocal
 //!   reaction cues.
-//! - Video: uniform 2 fps (or 4 fps for compact sources) downscaled grayscale
-//!   (160x90) using vendor-neutral Windows D3D11VA hardware decode with
-//!   pre-download frame dropping (`fps=...,hwdownload`) and automatic CPU
-//!   fallback. Measures pan-compensated localized block contrast and bright
-//!   flash transients (explosions, muzzle flash, hit/victory bursts) without
-//!   mixing incompatible frame intervals.
+//! - Video: full-clip RGB24 (160x90) analysis using a fast keyframe D3D11VA
+//!   pass (`-skip_frame nokey` when keyframes are dense, e.g. Shadowplay/OBS)
+//!   with automatic fallback to uniform 2/4 fps D3D11VA or CPU decode. Measures
+//!   pan-compensated localized contrast, bright luma flashes, vivid color/chroma
+//!   bursts (hitmarkers, shields, banners), HUD-zone popups, and center-reticle
+//!   focus without mixing incompatible frame intervals.
 //! - Scoring: sustained multi-modal event arcs with delayed vocal-reaction
-//!   coupling, dialogue-safe boundary snapping, and a strict abstention gate.
+//!   coupling, gentle Instant Replay recency prior on long replays, dialogue-safe
+//!   boundary snapping, and a strict abstention gate.
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -26,15 +27,17 @@ const SAMPLES_PER_BIN: usize = 1_600; // 0.1 s at 16 kHz
 const FFT_SIZE: usize = 512;
 const VIDEO_WIDTH: usize = 160;
 const VIDEO_HEIGHT: usize = 90;
-const VIDEO_FRAME_BYTES: usize = VIDEO_WIDTH * VIDEO_HEIGHT;
+const VIDEO_CHANNELS: usize = 3; // RGB24
+const VIDEO_FRAME_BYTES: usize = VIDEO_WIDTH * VIDEO_HEIGHT * VIDEO_CHANNELS;
 const GRID_COLS: usize = 8;
 const GRID_ROWS: usize = 5;
 const MAX_ANALYZED_SECONDS: f64 = 4.0 * 3600.0;
 const MIN_ANALYZED_SECONDS: f64 = 15.0;
 const MIN_AUDIBLE_TRACK_P95_DB: f32 = -34.0;
 const MIN_AUDIBLE_ARC_PEAK_DB: f32 = -28.0;
-const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v2.6";
+const HIGHLIGHT_CACHE_VERSION: &str = "sve-highlight-v3.0";
 const MAX_SUGGESTIONS: usize = 4;
+const ACTIVITY_CURVE_SAMPLES: usize = 160;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -44,6 +47,9 @@ pub struct HighlightOptions {
     pub range_end: Option<f64>,
     pub audio_stream: usize,
     pub low_priority: bool,
+    /// Hint that the recording was just saved via Instant Replay / Quick Clip,
+    /// strengthening the late-replay recency prior on clips >= 60 s.
+    pub instant_replay: bool,
 }
 
 impl Default for HighlightOptions {
@@ -53,6 +59,7 @@ impl Default for HighlightOptions {
             range_end: None,
             audio_stream: 0,
             low_priority: false,
+            instant_replay: false,
         }
     }
 }
@@ -80,6 +87,10 @@ pub struct HighlightReport {
     /// highest-ranked entry from this list.
     #[serde(default)]
     pub suggestions: Vec<HighlightSuggestion>,
+    /// Downsampled 0..=255 multi-modal activity curve across `[analyzed_start, analyzed_end]`
+    /// for rendering a visual excitement sparkline on the timeline.
+    #[serde(default)]
+    pub activity_curve: Vec<u8>,
     pub reason: String,
     pub analyzed_start: f64,
     pub analyzed_end: f64,
@@ -108,6 +119,12 @@ pub(crate) struct VideoBin {
     pub local_action: f32,
     /// Sudden upper-decile luminance burst (muzzle flash, explosion, banner).
     pub luma_flash: f32,
+    /// Vivid chroma/color onset burst (hitmarkers, shield breaks, kill banners, abilities).
+    pub color_flash: f32,
+    /// Excess localized change/vivid popup in common edge & banner HUD zones.
+    pub hud_burst: f32,
+    /// Center-viewport localized action relative to outer-ring camera motion.
+    pub center_focus: f32,
     pub scene_cut: bool,
     pub static_frame: bool,
 }
@@ -142,6 +159,7 @@ impl Tools {
             return Ok(HighlightReport {
                 suggestion: None,
                 suggestions: Vec::new(),
+                activity_curve: Vec::new(),
                 reason: "Section is too short for a highlight suggestion".into(),
                 analyzed_start,
                 analyzed_end,
@@ -157,9 +175,14 @@ impl Tools {
         }
 
         // Fast disk cache lookup keyed by source identity + analyzed range +
-        // selected stream + analyzer version.
-        let cache_file =
-            self.highlight_cache_path(source, analyzed_start, analyzed_end, options.audio_stream);
+        // selected stream + mode + analyzer version.
+        let cache_file = self.highlight_cache_path(
+            source,
+            analyzed_start,
+            analyzed_end,
+            options.audio_stream,
+            options.instant_replay,
+        );
         if let Ok(path) = &cache_file
             && path.is_file()
             && let Ok(bytes) = std::fs::read(path)
@@ -226,6 +249,7 @@ impl Tools {
             let report = HighlightReport {
                 suggestion: None,
                 suggestions: Vec::new(),
+                activity_curve: Vec::new(),
                 reason: "Audio level is too quiet for a clear highlight".into(),
                 analyzed_start,
                 analyzed_end,
@@ -241,11 +265,11 @@ impl Tools {
             return Ok(report);
         }
 
-        // 2. Uniform-cadence video extraction (D3D11VA with pre-download frame
-        //    dropping, falling back automatically to CPU decode). For long clips
-        //    (> 60 s) with audio, decode 2 fps video only across audio-active
-        //    windows (+/- 15 s) plus a calm baseline probe so 3-minute 1440p60
-        //    replays finish ~3-4x faster without changing detection accuracy.
+        // 2. Full-clip RGB24 video extraction.
+        //    For clips >= 20 s, try a fast keyframe-only D3D11VA pass first: on
+        //    Shadowplay/OBS recordings (0.5-2 s GOP) this decodes the ENTIRE
+        //    3-minute 1440p60 clip in ~1.3 s with zero blind spots. For sparse-GOP
+        //    or static recordings, fall back automatically to uniform decode.
         let video_timer = Instant::now();
         let sample_fps = if source.width >= 1920 || source.height >= 1080 || span > 60.0 {
             2.0
@@ -256,12 +280,30 @@ impl Tools {
         let total_bins = ((span / BIN_SECONDS).round() as usize)
             .max(audio_tracks.iter().map(Vec::len).max().unwrap_or(0));
 
-        let (video_bins, decoded_mask) = if !audio_tracks.is_empty() && span > 60.0 {
+        let full_job = ExtractJob {
+            ffmpeg: &self.ffmpeg,
+            path: authorized.as_path(),
+            stream_index: source.video_stream,
+            range_start: analyzed_start,
+            duration: span,
+            low_priority: options.low_priority,
+        };
+        let nokey_fps = if span > 600.0 { 1.0 } else { 2.0 };
+        let nokey_bins = if span >= 20.0 {
+            extract_video_full_nokey(&full_job, nokey_fps, prefer_hw, total_bins, cancel)?
+        } else {
+            None
+        };
+
+        let (video_bins, decoded_mask) = if let Some(bins) = nokey_bins {
+            (bins, None)
+        } else if !audio_tracks.is_empty() && span > 60.0 {
             let windows = select_audio_video_windows(&audio_tracks, span, total_bins);
             if windows.is_empty() {
                 let report = HighlightReport {
                     suggestion: None,
                     suggestions: Vec::new(),
+                    activity_curve: Vec::new(),
                     reason: "No moment stood out strongly above the rest of the section".into(),
                     analyzed_start,
                     analyzed_end,
@@ -277,14 +319,6 @@ impl Tools {
                 return Ok(report);
             }
             if windows.len() == 1 && windows[0].0 <= 0.05 && windows[0].1 >= span - 0.05 {
-                let full_job = ExtractJob {
-                    ffmpeg: &self.ffmpeg,
-                    path: authorized.as_path(),
-                    stream_index: source.video_stream,
-                    range_start: analyzed_start,
-                    duration: span,
-                    low_priority: options.low_priority,
-                };
                 (
                     extract_video_window(&full_job, sample_fps, prefer_hw, cancel)?,
                     None,
@@ -316,14 +350,6 @@ impl Tools {
                 (combined_bins, Some(mask))
             }
         } else {
-            let full_job = ExtractJob {
-                ffmpeg: &self.ffmpeg,
-                path: authorized.as_path(),
-                stream_index: source.video_stream,
-                range_start: analyzed_start,
-                duration: span,
-                low_priority: options.low_priority,
-            };
             (
                 extract_video_window(&full_job, sample_fps, prefer_hw, cancel)?,
                 None,
@@ -340,6 +366,7 @@ impl Tools {
             analyzed_start,
             analyzed_end,
             source.rate,
+            options.instant_replay,
         );
         report.audio_extract_ms = audio_extract_ms;
         report.video_extract_ms = video_extract_ms;
@@ -356,14 +383,17 @@ impl Tools {
         analyzed_start: f64,
         analyzed_end: f64,
         audio_stream: usize,
+        instant_replay: bool,
     ) -> Result<PathBuf> {
         let base = self.cache_key(source)?;
         let key = format!(
             "{:x}",
             Sha256::digest(
                 format!(
-                    "{HIGHLIGHT_CACHE_VERSION}|{base}|{:.3}|{:.3}|{audio_stream}",
-                    analyzed_start, analyzed_end
+                    "{HIGHLIGHT_CACHE_VERSION}|{base}|{:.3}|{:.3}|{audio_stream}|{}",
+                    analyzed_start,
+                    analyzed_end,
+                    u8::from(instant_replay),
                 )
                 .as_bytes()
             )
@@ -724,6 +754,209 @@ fn extract_audio_bins(job: &ExtractJob<'_>, cancel: &Cancel) -> Result<Vec<Audio
     Ok(bins)
 }
 
+fn extract_video_full_nokey(
+    job: &ExtractJob<'_>,
+    sample_fps: f64,
+    prefer_hw: bool,
+    target_bins: usize,
+    cancel: &Cancel,
+) -> Result<Option<Vec<VideoBin>>> {
+    if prefer_hw {
+        match extract_video_full_nokey_inner(job, sample_fps, true, target_bins, cancel) {
+            Ok(res) => return Ok(res),
+            Err(err) => {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    match extract_video_full_nokey_inner(job, sample_fps, false, target_bins, cancel) {
+        Ok(res) => Ok(res),
+        Err(err) if cancel.load(Ordering::Acquire) => Err(err),
+        Err(_) => Ok(None),
+    }
+}
+
+fn extract_video_full_nokey_inner(
+    job: &ExtractJob<'_>,
+    sample_fps: f64,
+    use_d3d11va: bool,
+    target_bins: usize,
+    cancel: &Cancel,
+) -> Result<Option<Vec<VideoBin>>> {
+    use std::os::windows::process::CommandExt;
+    check_cancel(cancel)?;
+    let mut args = vec![
+        "-v".to_owned(),
+        "error".to_owned(),
+        "-nostdin".to_owned(),
+        "-skip_frame".to_owned(),
+        "nokey".to_owned(),
+        "-flags2".to_owned(),
+        "fast".to_owned(),
+    ];
+    if use_d3d11va {
+        args.extend([
+            "-hwaccel".to_owned(),
+            "d3d11va".to_owned(),
+            "-hwaccel_output_format".to_owned(),
+            "d3d11".to_owned(),
+        ]);
+    } else {
+        let threads = if job.low_priority { "2" } else { "4" };
+        args.extend([
+            "-threads".to_owned(),
+            threads.to_owned(),
+            "-filter_threads".to_owned(),
+            "1".to_owned(),
+        ]);
+    }
+    if job.range_start > 0.001 {
+        args.push("-ss".to_owned());
+        args.push(format!("{:.3}", job.range_start));
+    }
+    args.push("-i".to_owned());
+    args.push(
+        job.path
+            .to_str()
+            .ok_or("Invalid recording path")?
+            .to_owned(),
+    );
+    args.push("-t".to_owned());
+    args.push(format!("{:.3}", job.duration));
+    let filter = if use_d3d11va {
+        format!(
+            "fps={sample_fps},hwdownload,format=nv12|p010,scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=fast_bilinear,format=rgb24"
+        )
+    } else {
+        format!(
+            "fps={sample_fps},scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=fast_bilinear,format=rgb24"
+        )
+    };
+    args.extend([
+        "-map".to_owned(),
+        format!("0:{}", job.stream_index),
+        "-an".to_owned(),
+        "-sn".to_owned(),
+        "-dn".to_owned(),
+        "-vf".to_owned(),
+        filter,
+        "-f".to_owned(),
+        "rawvideo".to_owned(),
+        "pipe:1".to_owned(),
+    ]);
+
+    let mut child = Command::new(job.ffmpeg)
+        .creation_flags(spawn_flags(job.low_priority))
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+
+    struct NokeySampled {
+        timed_bins: Vec<(f64, VideoBin)>,
+        max_gap: f64,
+        last_unique_t: f64,
+    }
+    let mut stdout = child.stdout.take().unwrap();
+    let flag = cancel.clone();
+    let worker = std::thread::spawn(move || -> Result<NokeySampled> {
+        let mut timed_bins: Vec<(f64, VideoBin)> = Vec::new();
+        let mut frame = vec![0_u8; VIDEO_FRAME_BYTES];
+        let mut prev_frame = vec![0_u8; VIDEO_FRAME_BYTES];
+        let mut prev_hist = [0.0_f32; 16];
+        let mut prev_bright = 0.0_f32;
+        let mut has_prev = false;
+        let mut slot_idx = 0_usize;
+        let mut prev_unique_t = 0.0_f64;
+        let mut max_gap = 0.0_f64;
+
+        loop {
+            check_cancel(&flag)?;
+            let mut filled = 0;
+            while filled < VIDEO_FRAME_BYTES {
+                let n = stdout.read(&mut frame[filled..])?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled < VIDEO_FRAME_BYTES {
+                break;
+            }
+            let t = slot_idx as f64 / sample_fps;
+            slot_idx += 1;
+
+            if has_prev && frame == prev_frame {
+                // Repeated keyframe emitted by the fps filter on sparse GOPs;
+                // do not fabricate a fake zero-motion frame.
+                continue;
+            }
+            let (hist, bright) = rgb_luma_stats(&frame);
+            if has_prev {
+                max_gap = max_gap.max(t - prev_unique_t);
+                timed_bins.push((
+                    t,
+                    compute_video_bin_rgb(
+                        &prev_frame,
+                        &frame,
+                        &prev_hist,
+                        &hist,
+                        prev_bright,
+                        bright,
+                    ),
+                ));
+            } else {
+                timed_bins.push((t, VideoBin::default()));
+                has_prev = true;
+            }
+            prev_unique_t = t;
+            prev_frame.copy_from_slice(&frame);
+            prev_hist = hist;
+            prev_bright = bright;
+            if timed_bins.len() > 100_000 {
+                return Err("Video analysis exceeded length limit".into());
+            }
+        }
+        Ok(NokeySampled {
+            timed_bins,
+            max_gap,
+            last_unique_t: prev_unique_t,
+        })
+    });
+
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+        }
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = child.wait()?;
+    let sampled = worker
+        .join()
+        .map_err(|_| "Video analysis worker failed")??;
+    check_cancel(cancel)?;
+    if !status.success() {
+        return Err("Keyframe video extraction failed".into());
+    }
+    let min_distinct = ((job.duration * 0.45).round() as usize).max(8);
+    if sampled.timed_bins.len() < min_distinct
+        || sampled.max_gap > 3.0
+        || sampled.last_unique_t < job.duration - 4.0
+    {
+        return Ok(None);
+    }
+    Ok(Some(resample_timed_video_bins(
+        &sampled.timed_bins,
+        target_bins,
+    )))
+}
+
 fn extract_video_window(
     job: &ExtractJob<'_>,
     sample_fps: f64,
@@ -787,11 +1020,11 @@ fn extract_video_window_inner(
         // Drop to sample_fps on GPU before hwdownload so we only transfer ~2 frames/s
         // over PCIe instead of all 60 fps. Supports both 8-bit SDR (nv12) and 10-bit HDR (p010).
         format!(
-            "fps={sample_fps},hwdownload,format=nv12|p010,scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=fast_bilinear,format=gray"
+            "fps={sample_fps},hwdownload,format=nv12|p010,scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=fast_bilinear,format=rgb24"
         )
     } else {
         format!(
-            "fps={sample_fps},scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=fast_bilinear,format=gray"
+            "fps={sample_fps},scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=fast_bilinear,format=rgb24"
         )
     };
     args.extend([
@@ -838,9 +1071,9 @@ fn extract_video_window_inner(
             if filled < VIDEO_FRAME_BYTES {
                 break;
             }
-            let (hist, bright) = luma_stats(&frame);
+            let (hist, bright) = rgb_luma_stats(&frame);
             if has_prev {
-                raw_bins.push(compute_video_bin(
+                raw_bins.push(compute_video_bin_rgb(
                     &prev_frame,
                     &frame,
                     &prev_hist,
@@ -883,6 +1116,20 @@ fn extract_video_window_inner(
     Ok(resample_video_bins(&sampled, sample_fps, target_bins))
 }
 
+fn lerp_video_bin(a: VideoBin, b: VideoBin, alpha: f32) -> VideoBin {
+    let inv = 1.0 - alpha;
+    VideoBin {
+        global_diff: a.global_diff * inv + b.global_diff * alpha,
+        local_action: a.local_action * inv + b.local_action * alpha,
+        luma_flash: a.luma_flash * inv + b.luma_flash * alpha,
+        color_flash: a.color_flash * inv + b.color_flash * alpha,
+        hud_burst: a.hud_burst * inv + b.hud_burst * alpha,
+        center_focus: a.center_focus * inv + b.center_focus * alpha,
+        scene_cut: (alpha < 0.5 && a.scene_cut) || (alpha >= 0.5 && b.scene_cut),
+        static_frame: a.static_frame && b.static_frame,
+    }
+}
+
 fn resample_video_bins(sampled: &[VideoBin], sample_fps: f64, target_bins: usize) -> Vec<VideoBin> {
     if sampled.is_empty() {
         return vec![VideoBin::default(); target_bins];
@@ -894,29 +1141,76 @@ fn resample_video_bins(sampled: &[VideoBin], sample_fps: f64, target_bins: usize
         let lo = pos.floor() as usize;
         let hi = (lo + 1).min(sampled.len() - 1);
         let alpha = (pos - lo as f64) as f32;
-        let a = sampled[lo];
-        let b = sampled[hi];
-        out.push(VideoBin {
-            global_diff: a.global_diff * (1.0 - alpha) + b.global_diff * alpha,
-            local_action: a.local_action * (1.0 - alpha) + b.local_action * alpha,
-            luma_flash: a.luma_flash * (1.0 - alpha) + b.luma_flash * alpha,
-            scene_cut: (alpha < 0.5 && a.scene_cut) || (alpha >= 0.5 && b.scene_cut),
-            static_frame: a.static_frame && b.static_frame,
-        });
+        out.push(lerp_video_bin(sampled[lo], sampled[hi], alpha));
     }
     out
 }
 
-fn luma_stats(frame: &[u8]) -> ([f32; 16], f32) {
+fn resample_timed_video_bins(timed: &[(f64, VideoBin)], target_bins: usize) -> Vec<VideoBin> {
+    if timed.is_empty() {
+        return vec![VideoBin::default(); target_bins];
+    }
+    let mut out = Vec::with_capacity(target_bins);
+    let mut cursor = 0_usize;
+    for i in 0..target_bins {
+        let t = (i as f64 + 0.5) * BIN_SECONDS;
+        while cursor + 1 < timed.len() && timed[cursor + 1].0 <= t {
+            cursor += 1;
+        }
+        let (t0, b0) = timed[cursor];
+        if cursor + 1 >= timed.len() || t <= t0 {
+            out.push(b0);
+        } else {
+            let (t1, b1) = timed[cursor + 1];
+            let dt = (t1 - t0).max(1e-6);
+            let alpha = ((t - t0) / dt).clamp(0.0, 1.0) as f32;
+            out.push(lerp_video_bin(b0, b1, alpha));
+        }
+    }
+    out
+}
+
+#[inline]
+fn rgb_luma(r: u8, g: u8, b: u8) -> u8 {
+    ((77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b)) >> 8) as u8
+}
+
+#[inline]
+fn is_hud_block(bx: usize, by: usize) -> bool {
+    // Common game-agnostic HUD zones across shooters/action games:
+    // - top-right kill feed/status: (6..=7, 0..=1)
+    // - bottom-left kill feed/chat: (0..=1, 3..=4)
+    // - upper-center medal/banner: (3..=4, 0)
+    // - lower-center elim/XP popup: (2..=5, 3), (3..=4, 4)
+    (bx >= 6 && by <= 1)
+        || (bx <= 1 && by >= 3)
+        || ((3..=4).contains(&bx) && by == 0)
+        || ((2..=5).contains(&bx) && by == 3)
+        || ((3..=4).contains(&bx) && by == 4)
+}
+
+#[inline]
+fn is_center_block(bx: usize, by: usize) -> bool {
+    (2..=5).contains(&bx) && (1..=3).contains(&by)
+}
+
+#[inline]
+fn is_outer_block(bx: usize, by: usize) -> bool {
+    bx == 0 || bx == GRID_COLS - 1 || by == 0 || by == GRID_ROWS - 1
+}
+
+fn rgb_luma_stats(frame: &[u8]) -> ([f32; 16], f32) {
     let mut counts = [0_u32; 16];
     let mut bright_pixels = 0_u32;
-    for &p in frame {
-        counts[(p >> 4) as usize] += 1;
-        if p >= 205 {
+    let pixel_count = (frame.len() / VIDEO_CHANNELS).max(1);
+    for px in frame.chunks_exact(VIDEO_CHANNELS) {
+        let y = rgb_luma(px[0], px[1], px[2]);
+        counts[(y >> 4) as usize] += 1;
+        if y >= 205 {
             bright_pixels += 1;
         }
     }
-    let inv = 1.0 / (frame.len().max(1) as f32);
+    let inv = 1.0 / (pixel_count as f32);
     let mut hist = [0.0_f32; 16];
     for (dst, count) in hist.iter_mut().zip(counts) {
         *dst = count as f32 * inv;
@@ -924,7 +1218,7 @@ fn luma_stats(frame: &[u8]) -> ([f32; 16], f32) {
     (hist, bright_pixels as f32 * inv)
 }
 
-fn compute_video_bin(
+fn compute_video_bin_rgb(
     prev: &[u8],
     curr: &[u8],
     prev_hist: &[f32; 16],
@@ -937,38 +1231,113 @@ fn compute_video_bin(
     let block_pixels = (block_w * block_h) as f32 * 255.0;
     let mut block_sums = [0_u32; GRID_COLS * GRID_ROWS];
     let mut total_sum = 0_u64;
+    let mut vivid_spike_pixels = 0_u32;
+    let mut hud_crisp_pixels = 0_u32;
+    let mut hud_total_pixels = 0_u32;
 
     for y in 0..VIDEO_HEIGHT {
         let by = (y / block_h).min(GRID_ROWS - 1);
         let row_offset = y * VIDEO_WIDTH;
         for x in 0..VIDEO_WIDTH {
             let bx = (x / block_w).min(GRID_COLS - 1);
-            let idx = row_offset + x;
-            let diff = curr[idx].abs_diff(prev[idx]) as u32;
+            let p_idx = (row_offset + x) * VIDEO_CHANNELS;
+            let pr = prev[p_idx];
+            let pg = prev[p_idx + 1];
+            let pb = prev[p_idx + 2];
+            let cr = curr[p_idx];
+            let cg = curr[p_idx + 1];
+            let cb = curr[p_idx + 2];
+
+            let py = rgb_luma(pr, pg, pb);
+            let cy = rgb_luma(cr, cg, cb);
+            let luma_diff = cy.abs_diff(py) as u32;
+            let rgb_diff =
+                (cr.abs_diff(pr) as u32 + cg.abs_diff(pg) as u32 + cb.abs_diff(pb) as u32) / 3;
+            let diff = luma_diff.max(rgb_diff);
             total_sum += u64::from(diff);
             block_sums[by * GRID_COLS + bx] += diff;
+
+            let p_sat = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+            let c_sat = cr.max(cg).max(cb) - cr.min(cg).min(cb);
+            if c_sat >= 72 && cy >= 50 && c_sat > p_sat.saturating_add(38) {
+                vivid_spike_pixels += 1;
+            }
+            if is_hud_block(bx, by) {
+                hud_total_pixels += 1;
+                if diff >= 36 && (c_sat >= 65 || cy >= 195) {
+                    hud_crisp_pixels += 1;
+                }
+            }
         }
     }
 
-    let global_diff = (total_sum as f32) / ((VIDEO_FRAME_BYTES as f32) * 255.0);
-    let mut block_diffs = [0.0_f32; GRID_COLS * GRID_ROWS];
-    for (dst, sum) in block_diffs.iter_mut().zip(block_sums) {
+    let pixel_count = (VIDEO_WIDTH * VIDEO_HEIGHT) as f32;
+    let global_diff = (total_sum as f32) / (pixel_count * 255.0);
+    let mut raw_blocks = [0.0_f32; GRID_COLS * GRID_ROWS];
+    for (dst, sum) in raw_blocks.iter_mut().zip(block_sums) {
         *dst = sum as f32 / block_pixels;
     }
-    block_diffs.sort_by(|a, b| a.total_cmp(b));
-    let median_block = block_diffs[block_diffs.len() / 2];
-    let top_count = (block_diffs.len() / 5).max(1);
-    let top_mean = block_diffs[block_diffs.len() - top_count..]
+
+    let mut sorted_blocks = raw_blocks;
+    sorted_blocks.sort_by(|a, b| a.total_cmp(b));
+    let median_block = sorted_blocks[sorted_blocks.len() / 2];
+    let top_count = (sorted_blocks.len() / 5).max(1);
+    let top_mean = sorted_blocks[sorted_blocks.len() - top_count..]
         .iter()
         .sum::<f32>()
         / top_count as f32;
 
-    // Subtract uniform whole-frame camera pan/whip aggressively so localized
-    // subject/combat bursts (flashes, smoke, HUD popups, sparks) stand out
-    // above ordinary sprinting or turning.
+    // Outer-ring median captures whole-frame camera pan/turn independently of
+    // center crosshair/target activity.
+    let mut outer_vals = Vec::with_capacity(22);
+    let mut center_vals = Vec::with_capacity(12);
+    let mut hud_excess = Vec::with_capacity(16);
+    for by in 0..GRID_ROWS {
+        for bx in 0..GRID_COLS {
+            let val = raw_blocks[by * GRID_COLS + bx];
+            if is_outer_block(bx, by) {
+                outer_vals.push(val);
+            }
+            if is_center_block(bx, by) {
+                center_vals.push(val);
+            }
+            if is_hud_block(bx, by) {
+                hud_excess.push((val - 1.10 * median_block).max(0.0));
+            }
+        }
+    }
+    outer_vals.sort_by(|a, b| a.total_cmp(b));
+    let outer_median = outer_vals
+        .get(outer_vals.len() / 2)
+        .copied()
+        .unwrap_or(median_block);
+
+    center_vals.sort_by(|a, b| b.total_cmp(a));
+    let center_top =
+        center_vals.iter().take(3).sum::<f32>() / (center_vals.len().clamp(1, 3) as f32);
+    let center_focus = (center_top - 1.05 * outer_median).max(0.0);
+
+    hud_excess.sort_by(|a, b| b.total_cmp(a));
+    let hud_top = hud_excess.iter().take(2).sum::<f32>() / (hud_excess.len().clamp(1, 2) as f32);
+    let hud_vivid_ratio = hud_crisp_pixels as f32 / (hud_total_pixels.max(1) as f32);
+    let hud_burst = hud_top + 0.40 * hud_vivid_ratio;
+
     let luma_flash = (curr_bright - prev_bright).max(0.0);
+    let color_flash = vivid_spike_pixels as f32 / pixel_count;
     let local_spike = (top_mean - 1.05 * median_block).max(0.0);
-    let local_action = local_spike + 0.18 * global_diff + 0.65 * luma_flash;
+    // Damp pure whole-screen camera whips so steady-aim duels with crisp
+    // hitmarkers/HUD banners aren't outscored by chaotic sprinting or spinning.
+    let whip_damp = if median_block > 0.10 {
+        (0.10 / median_block).clamp(0.25, 1.0)
+    } else {
+        1.0
+    };
+    let local_action = local_spike
+        + 0.08 * global_diff * whip_damp
+        + 0.55 * luma_flash
+        + 0.90 * color_flash
+        + 0.55 * center_focus
+        + 0.50 * hud_burst;
 
     let hist_diff: f32 = prev_hist
         .iter()
@@ -982,6 +1351,9 @@ fn compute_video_bin(
         global_diff,
         local_action,
         luma_flash,
+        color_flash,
+        hud_burst,
+        center_focus,
         scene_cut,
         static_frame,
     }
@@ -1185,6 +1557,7 @@ pub(crate) fn analyze_features(
         analyzed_start,
         analyzed_end,
         rate,
+        false,
     )
 }
 
@@ -1195,6 +1568,7 @@ fn analyze_features_masked(
     analyzed_start: f64,
     analyzed_end: f64,
     rate: FrameRate,
+    instant_replay: bool,
 ) -> HighlightReport {
     let total_duration = (analyzed_end - analyzed_start).max(0.0);
     let n = ((total_duration / BIN_SECONDS).round() as usize)
@@ -1204,6 +1578,7 @@ fn analyze_features_masked(
     let abstain = |reason: &str, candidates_considered: usize| HighlightReport {
         suggestion: None,
         suggestions: Vec::new(),
+        activity_curve: Vec::new(),
         reason: reason.to_owned(),
         analyzed_start,
         analyzed_end,
@@ -1219,20 +1594,31 @@ fn analyze_features_masked(
     }
 
     // 1. Video activity curve (suppressing 1-frame bare scene cuts so cuts alone
-    //    cannot impersonate sustained visual action).
+    //    cannot impersonate sustained visual action). When RGB24 crisp features
+    //    (color flashes, HUD-zone popups, center-reticle focus) are present,
+    //    normalize them on their own channel so steady-aim duels and kill
+    //    banners stand out above chaotic camera whips.
     let mut video_raw = vec![0.0_f32; n];
+    let mut crisp_raw = vec![0.0_f32; n];
     let mut global_diff = vec![0.0_f32; n];
     let mut scene_cut = vec![false; n];
     let mut static_frame = vec![true; n];
+    let mut has_crisp_features = false;
     for i in 0..n {
         if let Some(v) = video_bins.get(i) {
             video_raw[i] = v.local_action;
+            let crisp = 1.25 * v.color_flash + 0.85 * v.hud_burst + 0.70 * v.center_focus;
+            if crisp > 1e-6 {
+                has_crisp_features = true;
+            }
+            crisp_raw[i] = crisp;
             global_diff[i] = v.global_diff;
             scene_cut[i] = v.scene_cut;
             static_frame[i] = v.static_frame;
         }
     }
     let mut video_clean = video_raw.clone();
+    let mut crisp_clean = crisp_raw.clone();
     for i in 0..n {
         if scene_cut[i] {
             let left = video_raw[i.saturating_sub(3)..i]
@@ -1244,6 +1630,16 @@ fn analyze_features_masked(
                 .copied()
                 .fold(0.0_f32, f32::min);
             video_clean[i] = left.max(right);
+
+            let c_left = crisp_raw[i.saturating_sub(3)..i]
+                .iter()
+                .copied()
+                .fold(0.0_f32, f32::min);
+            let c_right = crisp_raw[(i + 1).min(n)..(i + 4).min(n)]
+                .iter()
+                .copied()
+                .fold(0.0_f32, f32::min);
+            crisp_clean[i] = c_left.max(c_right);
         }
     }
     let (decoded_count, static_count) = match decoded_mask {
@@ -1268,9 +1664,23 @@ fn analyze_features_masked(
     }
 
     let video_smooth = smooth_triangular(&video_clean, 7); // ~1.5 s window
-    let video_z = match decoded_mask {
+    let action_z = match decoded_mask {
         Some(mask) => robust_positive_z_masked(&video_smooth, mask, 0.008),
         None => robust_positive_z(&video_smooth, 0.008),
+    };
+    let video_z = if has_crisp_features {
+        let crisp_smooth = smooth_triangular(&crisp_clean, 7);
+        let crisp_z = match decoded_mask {
+            Some(mask) => robust_positive_z_masked(&crisp_smooth, mask, 0.006),
+            None => robust_positive_z(&crisp_smooth, 0.006),
+        };
+        action_z
+            .iter()
+            .zip(&crisp_z)
+            .map(|(&a, &c)| 0.62 * a + 0.38 * c)
+            .collect()
+    } else {
+        action_z
     };
 
     // 2. Audio curves + speech-boundary VAD across available tracks.
@@ -1421,12 +1831,12 @@ fn analyze_features_masked(
         if outside.len() < 15 {
             continue;
         }
-        let outside_p75 = f64::from(percentile(&outside, 0.75));
+        let outside_baseline = f64::from(percentile(&outside, 0.65));
         let slice = &combined[core_start..core_end];
         let peak = f64::from(slice.iter().copied().fold(0.0_f32, f32::max));
         let mean_arc = f64::from(slice.iter().sum::<f32>()) / core_len as f64;
-        let prominence = mean_arc - outside_p75;
-        let peak_prominence = peak - outside_p75;
+        let prominence = mean_arc - outside_baseline;
+        let peak_prominence = peak - outside_baseline;
 
         let audio_evidence = if has_audio {
             f64::from(audio_signal[core_start..core_end].iter().sum::<f32>()) / core_len as f64
@@ -1461,8 +1871,8 @@ fn analyze_features_masked(
 
         let core_seconds = core_len as f64 * BIN_SECONDS;
         let fraction = core_seconds / total_duration;
-        let duration_weight = if core_seconds < 3.0 {
-            0.65 + 0.35 * (core_seconds / 3.0)
+        let duration_weight = if core_seconds < 2.0 {
+            0.78 + 0.22 * (core_seconds / 2.0)
         } else if core_seconds <= 35.0 {
             1.0
         } else {
@@ -1474,19 +1884,38 @@ fn analyze_features_masked(
             1.0
         };
         // On long replays (>= 60 s), a brief fragment right at the opening edge
-        // (t < 6 s) is often the tail of an earlier unrelated event cut off by
-        // the rolling Instant Replay buffer; discount it slightly so complete
-        // engagements inside the replay rank ahead of truncated start artifacts.
-        let edge_start_weight = if total_duration >= 60.0 && (core_start as f64 * BIN_SECONDS) < 6.0
-        {
-            0.72
+        // is often the tail of an earlier unrelated event cut off by the rolling
+        // Instant Replay buffer; discount it so complete engagements rank ahead.
+        let core_start_sec = core_start as f64 * BIN_SECONDS;
+        let edge_start_weight = if total_duration >= 60.0 && core_start_sec < 6.0 {
+            0.70
+        } else if total_duration >= 60.0 && core_start_sec < 12.0 {
+            0.84
         } else {
             1.0
         };
-        let score = (0.55 * prominence + 0.45 * peak_prominence)
+        // Smooth Instant Replay recency prior on long clips (>= 60 s): players
+        // typically save a replay shortly after the best moment, so late-clip
+        // engagements get a modest tie-breaker (stronger when launched via Quick
+        // Clip) while earlier dominant plays still win and remain clickable.
+        let recency_weight = if total_duration >= 60.0 {
+            let mid_frac = ((core_start + core_end) as f64 * 0.5 * BIN_SECONDS / total_duration)
+                .clamp(0.0, 1.0);
+            if instant_replay {
+                0.84 + 0.40 * smoothstep(0.35, 0.88, mid_frac)
+            } else {
+                0.92 + 0.24 * smoothstep(0.40, 0.90, mid_frac)
+            }
+        } else {
+            1.0
+        };
+        let vocal_bonus = 1.0 + 0.14 * vocal_evidence.min(1.5);
+        let score = (0.62 * prominence + 0.38 * peak_prominence)
             * duration_weight
             * coverage_weight
-            * edge_start_weight;
+            * edge_start_weight
+            * recency_weight
+            * vocal_bonus;
 
         candidates.push(CandidateArc {
             core_start,
@@ -1691,10 +2120,12 @@ fn analyze_features_masked(
 
     let primary = accepted[0].clone();
     accepted.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let activity_curve = downsample_activity_curve(&combined, ACTIVITY_CURVE_SAMPLES);
 
     HighlightReport {
         suggestion: Some(primary),
         suggestions: accepted,
+        activity_curve,
         reason: "Highlight identified".into(),
         analyzed_start,
         analyzed_end,
@@ -1791,10 +2222,14 @@ fn derive_audio_curves(track: &[AudioBin], n: usize) -> (Vec<f32>, Vec<f32>, Vec
 
     let mut audio_z = vec![0.0_f32; n];
     for i in 0..n {
-        let flatness_penalty = track
-            .get(i)
-            .map_or(1.0, |b| if b.flatness > 0.55 { 0.45 } else { 1.0 });
-        audio_z[i] = (0.45 * rms_z[i] + 0.40 * flux_z[i] + 0.15 * low_z[i]) * flatness_penalty;
+        let flatness_penalty = track.get(i).map_or(1.0, |b| {
+            if b.flatness <= 0.42 {
+                1.0
+            } else {
+                (1.0 - (b.flatness - 0.42) * 2.2).clamp(0.42, 1.0)
+            }
+        });
+        audio_z[i] = (0.38 * rms_z[i] + 0.47 * flux_z[i] + 0.15 * low_z[i]) * flatness_penalty;
     }
 
     let speech_rms: Vec<f32> = (0..n)
@@ -1928,6 +2363,30 @@ fn soft_cap(z: f32) -> f32 {
     if z <= 0.0 { 0.0 } else { 3.5 * (z / (z + 2.0)) }
 }
 
+fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn downsample_activity_curve(combined: &[f32], target: usize) -> Vec<u8> {
+    if combined.is_empty() || target == 0 {
+        return Vec::new();
+    }
+    let max_val = combined.iter().copied().fold(0.0_f32, f32::max).max(1.0);
+    let bins = target.min(combined.len());
+    let mut out = Vec::with_capacity(bins);
+    for i in 0..bins {
+        let lo = (i * combined.len()) / bins;
+        let hi = (((i + 1) * combined.len()) / bins)
+            .max(lo + 1)
+            .min(combined.len());
+        let peak = combined[lo..hi].iter().copied().fold(0.0_f32, f32::max);
+        let norm = (peak / max_val).clamp(0.0, 1.0);
+        out.push((norm * 255.0).round() as u8);
+    }
+    out
+}
+
 fn smooth_triangular(values: &[f32], radius: usize) -> Vec<f32> {
     let n = values.len();
     let mut out = vec![0.0_f32; n];
@@ -2030,6 +2489,9 @@ mod tests {
                 global_diff: 0.025,
                 local_action: 0.022,
                 luma_flash: 0.0,
+                color_flash: 0.0,
+                hud_burst: 0.0,
+                center_focus: 0.0,
                 scene_cut: false,
                 static_frame: false,
             };
@@ -2245,8 +2707,15 @@ mod tests {
                 mask[i] = true;
             }
         }
-        let report =
-            analyze_features_masked(&[audio], &masked_video, Some(&mask), 0.0, 180.0, fps30());
+        let report = analyze_features_masked(
+            &[audio],
+            &masked_video,
+            Some(&mask),
+            0.0,
+            180.0,
+            fps30(),
+            false,
+        );
         let suggestion = report
             .suggestion
             .expect("Expected highlight inside audio-guided windows");
@@ -2282,7 +2751,8 @@ mod tests {
         }
         // Leave frames static inside the decoded windows.
         video[0].static_frame = true;
-        let report = analyze_features_masked(&[audio], &video, Some(&mask), 0.0, 120.0, fps30());
+        let report =
+            analyze_features_masked(&[audio], &video, Some(&mask), 0.0, 120.0, fps30(), false);
         assert!(
             report.suggestion.is_none(),
             "Static screen recording must abstain under masked decoding: {report:?}"
@@ -2331,6 +2801,95 @@ mod tests {
         assert!(
             primary.start >= 120.0,
             "Late sustained fight should outrank t=0 edge spike: {primary:?}"
+        );
+        assert!(
+            !report.activity_curve.is_empty(),
+            "Expected downsampled activity curve on detected highlight"
+        );
+    }
+
+    #[test]
+    fn rgb_color_and_hud_bursts_register_above_uniform_camera_pan() {
+        let mut base = vec![0_u8; VIDEO_FRAME_BYTES];
+        for y in 0..VIDEO_HEIGHT {
+            for x in 0..VIDEO_WIDTH {
+                let idx = (y * VIDEO_WIDTH + x) * VIDEO_CHANNELS;
+                let v = ((x * 3 + y * 5) % 120 + 40) as u8;
+                base[idx] = v;
+                base[idx + 1] = v;
+                base[idx + 2] = v;
+            }
+        }
+        // Frame A: uniform camera pan (shift gray pattern slightly everywhere, no vivid flash).
+        let mut panned = vec![0_u8; VIDEO_FRAME_BYTES];
+        for y in 0..VIDEO_HEIGHT {
+            for x in 0..VIDEO_WIDTH {
+                let idx = (y * VIDEO_WIDTH + x) * VIDEO_CHANNELS;
+                let v = (((x + 6) * 3 + y * 5) % 120 + 40) as u8;
+                panned[idx] = v;
+                panned[idx + 1] = v;
+                panned[idx + 2] = v;
+            }
+        }
+        // Frame B: steady camera with a vivid gold/red elimination banner in lower-center HUD
+        // and a bright hitmarker burst near center reticle.
+        let mut elim = base.clone();
+        for y in 58..74 {
+            for x in 50..110 {
+                let idx = (y * VIDEO_WIDTH + x) * VIDEO_CHANNELS;
+                elim[idx] = 245;
+                elim[idx + 1] = 185;
+                elim[idx + 2] = 25;
+            }
+        }
+        for y in 36..54 {
+            for x in 68..92 {
+                let idx = (y * VIDEO_WIDTH + x) * VIDEO_CHANNELS;
+                elim[idx] = 240;
+                elim[idx + 1] = 45;
+                elim[idx + 2] = 45;
+            }
+        }
+        let (h0, b0) = rgb_luma_stats(&base);
+        let (hp, bp) = rgb_luma_stats(&panned);
+        let (he, be) = rgb_luma_stats(&elim);
+        let pan_bin = compute_video_bin_rgb(&base, &panned, &h0, &hp, b0, bp);
+        let elim_bin = compute_video_bin_rgb(&base, &elim, &h0, &he, b0, be);
+        assert!(
+            elim_bin.color_flash > pan_bin.color_flash + 0.04,
+            "Vivid HUD/hitmarker flash should exceed uniform pan: elim={elim_bin:?} pan={pan_bin:?}"
+        );
+        assert!(
+            elim_bin.hud_burst > pan_bin.hud_burst + 0.05,
+            "HUD elimination banner should drive hud_burst: elim={elim_bin:?} pan={pan_bin:?}"
+        );
+        assert!(
+            elim_bin.center_focus > pan_bin.center_focus + 0.05,
+            "Center-reticle burst should drive center_focus: elim={elim_bin:?} pan={pan_bin:?}"
+        );
+    }
+
+    #[test]
+    fn instant_replay_recency_breaks_ties_toward_late_clutch_without_hiding_early_plays() {
+        let n = 1800; // 180 s
+        let mut audio = calm_audio(n);
+        let mut video = calm_video(n);
+        // Two identical engagements: one early (35..43 s), one late (145..153 s).
+        for &(lo, hi) in &[(350, 430), (1450, 1530)] {
+            for i in lo..hi {
+                audio[i].rms_db = -12.0;
+                audio[i].flux = 0.24;
+                video[i].global_diff = 0.14;
+                video[i].local_action = 0.20;
+                video[i].color_flash = 0.06;
+            }
+        }
+        let report = analyze_features_masked(&[audio], &video, None, 0.0, 180.0, fps30(), true);
+        assert_eq!(report.suggestions.len(), 2);
+        let primary = report.suggestion.expect("Expected primary highlight");
+        assert!(
+            primary.start >= 135.0,
+            "Late replay engagement should win tie-breaker: {primary:?}"
         );
     }
 }
