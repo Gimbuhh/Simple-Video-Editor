@@ -502,6 +502,7 @@ impl EditorApp {
                         self.add(ids);
                     }
                     if let Some(id) = remove_id {
+                        let previous_sources = self.interpreted_sources();
                         self.editor.metadata_mut().view = self.current_view();
                         match remove_source(&mut self.editor, id) {
                             Ok(()) => {
@@ -512,6 +513,7 @@ impl EditorApp {
                                 self.library_preview = false;
                                 self.playhead = 0.0;
                                 self.highlight.clear();
+                                self.sync_source_caches(&previous_sources);
                                 if self.editor.metadata().sources.is_empty() {
                                     self.clear_preview();
                                 }

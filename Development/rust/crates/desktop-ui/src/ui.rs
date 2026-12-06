@@ -409,7 +409,7 @@ impl EditorApp {
         self.dirty_cache = SavedProject::capture(&self.editor) != self.saved;
     }
     fn history(&mut self, redo: bool) {
-        let interpretations = self.editor.metadata().interpretations.clone();
+        let previous_sources = self.interpreted_sources();
         self.editor.metadata_mut().view = self.current_view();
         if if redo {
             self.editor.redo()
@@ -442,7 +442,7 @@ impl EditorApp {
                 }
                 None => {}
             }
-            self.refresh_interpretations(&interpretations);
+            self.sync_source_caches(&previous_sources);
             self.sync_selection();
             self.playhead = if self.library_preview {
                 0.0
@@ -633,7 +633,7 @@ impl EditorApp {
         let view = self.current_view();
         self.editor.metadata_mut().view = view;
         metadata.view = view;
-        let interpretations = self.editor.metadata().interpretations.clone();
+        let previous_sources = self.interpreted_sources();
         let document = SavedProject {
             metadata: metadata.clone(),
             ..SavedProject::capture(&self.editor)
@@ -653,25 +653,45 @@ impl EditorApp {
             Err(e) => self.fail(e),
         }
         self.update_dirty();
-        self.refresh_interpretations(&interpretations);
+        self.sync_source_caches(&previous_sources);
     }
-    fn refresh_interpretations(&mut self, previous: &BTreeMap<SourceId, SourceInterpretation>) {
-        let changed: Vec<_> = self
-            .editor
-            .metadata()
+    fn interpreted_sources(&self) -> BTreeMap<SourceId, MediaSource> {
+        let metadata = self.editor.metadata();
+        metadata
             .sources
             .iter()
-            .filter(|s| previous.get(&s.id) != self.editor.metadata().interpretations.get(&s.id))
-            .map(|s| s.id)
-            .collect();
-        if changed.is_empty() {
-            return;
+            .map(|s| {
+                (
+                    s.id,
+                    s.interpreted(
+                        metadata
+                            .interpretations
+                            .get(&s.id)
+                            .copied()
+                            .unwrap_or_default(),
+                    ),
+                )
+            })
+            .collect()
+    }
+    fn sync_source_caches(&mut self, previous: &BTreeMap<SourceId, MediaSource>) {
+        let current = self.interpreted_sources();
+        prune_stale_source_caches(
+            previous,
+            &current,
+            &mut self.waveforms,
+            &mut self.thumbnails,
+        );
+        if let Some(active) = &self.highlight.active
+            && current
+                .get(&active.source_id)
+                .is_none_or(|source| previous.get(&active.source_id) != Some(source))
+        {
+            self.highlight.clear();
         }
-        for id in changed {
-            self.waveforms.remove(&id);
-            self.thumbnails.remove(&id);
+        if !self.background_launch && current.keys().any(|id| !self.waveforms.contains_key(id)) {
+            self.start_waveforms();
         }
-        self.start_waveforms();
     }
     fn add(&mut self, ids: Vec<SourceId>) {
         self.add_at(ids, None);
@@ -2274,5 +2294,101 @@ mod accessibility_tests {
                 .any(|(_, node)| node.role() == egui::accesskit::Role::Button
                     && node.label() == Some("Play (Space)"))
         );
+    }
+}
+
+fn prune_stale_source_caches<W, T>(
+    previous: &BTreeMap<SourceId, MediaSource>,
+    current: &BTreeMap<SourceId, MediaSource>,
+    waveforms: &mut BTreeMap<SourceId, W>,
+    thumbnails: &mut BTreeMap<SourceId, T>,
+) {
+    let keep = |id: &SourceId| {
+        current
+            .get(id)
+            .is_some_and(|source| previous.get(id) == Some(source))
+    };
+    waveforms.retain(|id, _| keep(id));
+    thumbnails.retain(|id, _| keep(id));
+}
+
+#[cfg(test)]
+mod source_cache_tests {
+    use super::*;
+
+    fn test_source(id: u64, path: &str, duration: f64) -> MediaSource {
+        MediaSource {
+            id: SourceId(id),
+            path: path.into(),
+            duration,
+            width: 2560,
+            height: 1440,
+            display_width: 2560.0,
+            display_height: 1440.0,
+            rotation: 0.0,
+            sample_aspect_ratio: 1.0,
+            rate: editor_core::FrameRate::new(60, 1).unwrap(),
+            codec: "h264".into(),
+            video_stream: 0,
+            audio: vec![],
+            transfer: "bt709".into(),
+            primaries: "bt709".into(),
+            matrix: "bt709".into(),
+            range: "tv".into(),
+            pixel_format: "yuv420p".into(),
+            chroma_location: "left".into(),
+        }
+    }
+
+    #[test]
+    fn removing_and_reusing_source_id_evicts_stale_thumbnail_and_waveform() {
+        let fortnite = test_source(1, r"E:\Clips\Fortnite.mp4", 180.0);
+        let arc_raiders = test_source(1, r"E:\Clips\ARC_Raiders.mp4", 14.016);
+        let sibling = test_source(2, r"E:\Clips\KeepMe.mp4", 30.0);
+
+        let mut waveforms =
+            BTreeMap::from([(SourceId(1), "fortnite-wf"), (SourceId(2), "keep-wf")]);
+        let mut thumbnails =
+            BTreeMap::from([(SourceId(1), "fortnite-thumb"), (SourceId(2), "keep-thumb")]);
+
+        // Removing SourceId(1) drops its cached thumbnail and waveform while keeping sibling.
+        let before_remove = BTreeMap::from([
+            (SourceId(1), fortnite.clone()),
+            (SourceId(2), sibling.clone()),
+        ]);
+        let after_remove = BTreeMap::from([(SourceId(2), sibling.clone())]);
+        prune_stale_source_caches(
+            &before_remove,
+            &after_remove,
+            &mut waveforms,
+            &mut thumbnails,
+        );
+        assert!(!waveforms.contains_key(&SourceId(1)));
+        assert!(!thumbnails.contains_key(&SourceId(1)));
+        assert_eq!(waveforms.get(&SourceId(2)), Some(&"keep-wf"));
+        assert_eq!(thumbnails.get(&SourceId(2)), Some(&"keep-thumb"));
+
+        // Even if SourceId(1) is replaced directly without an intermediate empty state,
+        // stale entries for the old recording are still evicted.
+        waveforms.insert(SourceId(1), "fortnite-wf");
+        thumbnails.insert(SourceId(1), "fortnite-thumb");
+        let replaced = BTreeMap::from([(SourceId(1), arc_raiders), (SourceId(2), sibling.clone())]);
+        prune_stale_source_caches(&before_remove, &replaced, &mut waveforms, &mut thumbnails);
+        assert!(!waveforms.contains_key(&SourceId(1)));
+        assert!(!thumbnails.contains_key(&SourceId(1)));
+        assert_eq!(waveforms.get(&SourceId(2)), Some(&"keep-wf"));
+        assert_eq!(thumbnails.get(&SourceId(2)), Some(&"keep-thumb"));
+
+        // Changing color interpretation on SourceId(2) evicts its caches too.
+        let reinterpreted =
+            BTreeMap::from([(SourceId(2), sibling.interpreted(SourceInterpretation::Srgb))]);
+        prune_stale_source_caches(
+            &after_remove,
+            &reinterpreted,
+            &mut waveforms,
+            &mut thumbnails,
+        );
+        assert!(!waveforms.contains_key(&SourceId(2)));
+        assert!(!thumbnails.contains_key(&SourceId(2)));
     }
 }

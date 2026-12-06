@@ -841,7 +841,7 @@ impl EditorApp {
                                             .button(if separated {
                                                 "Delete video"
                                             } else {
-                                                "Delete linked section"
+                                                "Delete"
                                             })
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .clicked()
