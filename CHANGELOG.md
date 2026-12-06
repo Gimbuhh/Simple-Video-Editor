@@ -4,7 +4,7 @@
 
 A feature and visual update introducing local Suggested highlight trimming, separate clip export, a one-button Stream Deck and Shadowplay workflow with multi-tab clips, and the obsidian Studio Craft workspace.
 
-### Highlights
+### Overview
 
 - **Suggested highlight** — Local audio, video, on-screen text, and offline audio-classification analysis proposes one or more distinct highlight ranges directly on the timeline with draggable handles, quick switching, and one-click undoable trimming.
 - **Separate clip export** — Individual timeline clips export on their own, or multiple clips batch-export as separately named MP4 files in one go.
@@ -16,7 +16,7 @@ A feature and visual update introducing local Suggested highlight trimming, sepa
 - **Multi-moment timeline detection** — Clicking **Suggest highlight** (or right-clicking a selected video section of at least 15 seconds) combines local audio analysis, full-clip RGB24 video activity, native Windows OCR for on-screen gameplay popups, and a bundled offline YAMNet audio classifier—with no uploads—to propose up to four distinct non-overlapping highlights.
   - Warm amber overlays mark detected ranges on the clip alongside a subtle activity sparkline ribbon along the video strip, with rounded draggable start and end handles on the active range; clicking any secondary range switches focus to it, and highlight controls (`‹ 1/N ›`, **Preview**, **Accept**, **Keep all (N)**, **Skip**, and dismiss) sit cleanly in the timeline toolbar without overlapping the playhead.
   - Individual suggestions dismiss on their own via **Skip**, the `#N ×` badge button, middle-click, or the clip/highlight right-click menu; dismissing suggestions or dragging handles supports `Ctrl+Z` / `Ctrl+Y` undo and redo without marking the project unsaved.
-  - Dragging either handle highlights the manually adjusted region in cobalt blue and switches the action to **Apply**, keeping the original suggestion visible in amber for reference.
+  - Dragging either handle shows the manually adjusted region in cobalt blue and switches the action to **Apply**, keeping the original suggestion visible in amber for reference.
   - Dual-track Shadowplay recordings treat a separate microphone track as vocal reaction without letting mic spikes mask game audio or fabricate quiet-game highlights, while steady-crosshair combat detection and overlay filtering catch tactical FPS kills and ignore spectator, placement, buy-phase, combat-report, and death-screen overlays.
   - Boundaries automatically include clean pre-action buildup before opening shots so clips do not start mid-action or linger on post-match screens.
   - Accepting or applying commits one undoable trim (`Ctrl+Z`) anchored in place so standalone clips start without a leading black gap, while **Keep all (N)** splits multiple detected moments into separate timeline clips in one undoable edit while preserving other sections, gaps, and independent audio items.
@@ -41,7 +41,7 @@ A feature and visual update introducing local Suggested highlight trimming, sepa
 ### Workspace & Visuals
 
 - **Studio Craft design** — Default widgets give way to an obsidian palette, slim custom sliders, a floating transport bar, a shaded timeline ruler with clean time formatting, a sharper playhead cap, and updated cobalt-and-white app and Stream Deck icons.
-- **Library Explorer shortcut** — Right-clicking a clip in the Clips sidebar now offers **Show in Explorer** to highlight the source file in Windows File Explorer.
+- **Library Explorer shortcut** — Right-clicking a clip in the Clips sidebar now offers **Show in Explorer** to select the source file in Windows File Explorer.
 - **Cleaner preview stage** — **Software preview** now lives at the top of the **…** menu, keeping the preview area unobstructed above SDR clips.
 - **Inline project rename** — Clicking the project title in the top bar renames the project inline.
 - **Perceptual-dB waveforms** — Timeline waveforms render on a perceptual decibel scale that reflects per-clip volume and mute state.
