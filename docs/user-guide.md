@@ -33,13 +33,14 @@ Select a timeline video section of at least 15 seconds and click **Suggest highl
 When one or more clear moments are found (up to four distinct highlights), warm amber overlays and a subtle activity sparkline appear directly over the clip on the timeline:
 
 - Use `‹ 1/N ›` in the timeline toolbar (or click another amber range directly) to switch between detected moments.
+- Dismiss an individual suggestion without clearing the rest using **Skip** in the toolbar, the `#N ×` badge close button, middle-clicking a highlight range, or right-clicking a highlight/clip. Dismissals and handle adjustments support `Ctrl+Z` / `Ctrl+Y` undo and redo without marking the project unsaved.
 - Drag the start or end handle to fine-tune boundaries frame by frame; manually adjusted regions highlight in cobalt blue and switch **Accept** to **Apply** while keeping the original suggestion visible in amber.
 - Click **Preview** to play only the active highlight range.
 - Click **Accept** (or **Apply**) to commit one undoable trim (`Ctrl+Z` restores the full clip). Standalone clips stay anchored at their start position without leaving a leading black gap; other timeline sections, gaps, and independent audio items stay intact.
-- When multiple moments are found, click **Keep all (N)** to split them into separate timeline clips in one undoable edit so you can review or batch-export each play individually.
-- Click **×** (dismiss) or press `Escape` to clear the overlay without modifying the project.
+- When multiple moments are found, click **Keep all (N)** to split the remaining suggestions into separate timeline clips in one undoable edit so you can review or batch-export each play individually.
+- Click **×** (dismiss all) or press `Escape` to clear all overlays without modifying the project.
 
-Detected ranges automatically include pre-action buildup before opening shots and suppress spectator, placement, and death-screen overlays. If a recording is static, quiet, already tightly trimmed, or continuously active without a clear peak, the editor abstains cleanly instead of guessing a bad cut.
+Detected ranges automatically include pre-action buildup before opening shots, isolate separate microphone tracks on dual-track Shadowplay recordings so voice callouts over quiet footage do not trigger false highlights, and suppress spectator, placement, buy-phase, combat-report, and death-screen overlays. If a recording is static, quiet, already tightly trimmed, or continuously active without a clear peak, the editor abstains cleanly instead of guessing a bad cut.
 
 ## One-button Shadowplay and Stream Deck workflow
 
@@ -92,8 +93,10 @@ Drag the recording scrubber or timeline ruler to seek. The pointer owns the play
 | Shift+F10 | Selected section context menu |
 | Escape while dragging | Cancel the gesture |
 | Escape during import | Cancel import |
+| Ctrl+Scroll (on timeline) | Zoom timeline anchored at cursor |
+| Scroll wheel (on timeline) | Pan timeline horizontally |
 
-Tab moves keyboard focus between controls, including timeline sections; Enter selects the focused section. A white inner outline identifies the focused section. Frame stepping, Split, Delete, Undo and Space playback remain available while a section has focus. Shift+F10 opens its context menu; Escape closes the menu and restores section focus. Text fields own ordinary editing keys while focused. Adding or duplicating sections automatically fits the whole timeline, including independent audio, and returns the view to its start. Use the timeline Zoom slider or Fit to change the visible scale; trimming and splitting retain your chosen zoom.
+Tab moves keyboard focus between controls, including timeline sections; Enter selects the focused section. A white inner outline identifies the focused section. Frame stepping, Split, Delete, Undo and Space playback remain available while a section has focus. Shift+F10 opens its context menu; Escape closes the menu and restores section focus. Text fields own ordinary editing keys while focused. Adding or duplicating sections automatically fits the whole timeline, including independent audio, and returns the view to its start. Use `Ctrl+Scroll`, the timeline Zoom slider, or Fit to change the visible scale; plain scroll wheel pans horizontally when zoomed in, and trimming or splitting retains your chosen zoom.
 
 ## Audio, framing and color
 

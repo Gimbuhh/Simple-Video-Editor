@@ -25,7 +25,7 @@ Project files remain compatible with 1.1.0, but projects saved in 1.1 or 1.2 can
 
 1. **Import clips**: Click **+ Import** (or drag video files into the window), click a clip in **Clips** to preview it, then click **+ Add to timeline** or drag it straight onto the timeline.
 2. **Trim & arrange**: Drag clip edges to trim, drag clips to reorder (gaps are preserved), or use **Split** (`Ctrl+B` / `S`) and **Delete** to cut sections cleanly.
-3. **Find highlights automatically**: Select a clip of at least 15 seconds and click **Suggest highlight** (or right-click it). Switch between suggested plays, adjust the start/end handles, click **Accept** to trim to the selected moment, or **Keep all** to turn every suggestion into its own timeline clip.
+3. **Find highlights automatically**: Select a clip of at least 15 seconds and click **Suggest highlight** (or right-click it). Switch between suggested plays, dismiss unwanted ones individually (with `Ctrl+Z` / `Ctrl+Y` undo), adjust the start/end handles, click **Accept** to trim to the selected moment, or **Keep all** to turn every remaining suggestion into its own timeline clip.
 4. **Fine-tune audio & video**: Use the right-hand inspector tabs (**Trim**, **Audio**, **Video**, **Export**) to pick audio tracks, adjust volume/mute/fades, separate or relink audio, crop/fit/rotate video, and choose output resolution, frame rate, HDR/SDR color, and codec.
 5. **Export**: Click **Export** (top right) to save the timeline as an MP4 using NVIDIA hardware encoding when available (with automatic CPU fallback), right-click any clip for **Export this clip…**, or use **Export clips…** when you have 2+ clips on the timeline.
 
@@ -47,6 +47,8 @@ Project files remain compatible with 1.1.0, but projects saved in 1.1 or 1.2 can
 | `Ctrl+N` / `Ctrl+O` | New / open project |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
 | `Shift+F10` | Open context menu for selected clip |
+| `Ctrl+Scroll` | Zoom timeline at cursor |
+| `Scroll wheel` | Pan timeline horizontally |
 
 ## One-button Stream Deck & Shadowplay setup
 
