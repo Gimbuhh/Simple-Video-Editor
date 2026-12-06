@@ -1,5 +1,6 @@
 param([string]$FfmpegDirectory, [string]$MediaBundlePath,[switch]$LegacyOracle)
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $editorRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'project-paths.ps1')
 . (Join-Path $PSScriptRoot 'portable-package.ps1')
@@ -50,6 +51,36 @@ function Restore-EditorMediaBundle([string]$BundlePath) {
         Remove-Item -LiteralPath $editorVerifiedRestore -Recurse -Force
     }
 }
+function Ensure-EditorMlDependencies {
+    $editorVendorMl = Join-Path $editorVendor 'ml'
+    New-Item -ItemType Directory -Path $editorVendorMl -Force | Out-Null
+    $editorVendorOrt = Join-Path $editorVendorMl 'onnxruntime.dll'
+    if (!(Test-Path -LiteralPath $editorVendorOrt) -or (Get-FileHash -LiteralPath $editorVendorOrt -Algorithm SHA256).Hash -ne $editorDependencies.OnnxRuntimeLibrarySha256) {
+        $editorOrtArchive = Join-Path $editorTools 'onnxruntime.zip'
+        Get-VerifiedArchive $editorDependencies.OnnxRuntimeUrl $editorOrtArchive 'SHA256' $editorDependencies.OnnxRuntimeArchiveSha256
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $editorOrtZip = [IO.Compression.ZipFile]::OpenRead([IO.Path]::GetFullPath($editorOrtArchive))
+        try {
+            foreach ($editorEntry in $editorOrtZip.Entries) {
+                if ($editorEntry.FullName -match 'runtimes/win-x64/native/onnxruntime\.dll$') {
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($editorEntry, $editorVendorOrt, $true)
+                } elseif ($editorEntry.FullName -match 'ThirdPartyNotices\.txt$') {
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($editorEntry, (Join-Path $editorVendorMl 'onnxruntime-ThirdPartyNotices.txt'), $true)
+                }
+            }
+        } finally { $editorOrtZip.Dispose() }
+        Remove-Item -LiteralPath $editorOrtArchive -Force
+        if ((Get-FileHash -LiteralPath $editorVendorOrt -Algorithm SHA256).Hash -ne $editorDependencies.OnnxRuntimeLibrarySha256) { throw 'ONNX Runtime library checksum mismatch.' }
+    }
+    $editorVendorYamnet = Join-Path $editorVendorMl 'yamnet.onnx'
+    if (!(Test-Path -LiteralPath $editorVendorYamnet) -or (Get-FileHash -LiteralPath $editorVendorYamnet -Algorithm SHA256).Hash -ne $editorDependencies.YamnetSha256) {
+        Get-VerifiedArchive $editorDependencies.YamnetUrl $editorVendorYamnet 'SHA256' $editorDependencies.YamnetSha256
+    }
+    $editorYamnetLicense = Join-Path $editorVendorMl 'yamnet-Apache-2.0.txt'
+    if (!(Test-Path -LiteralPath $editorYamnetLicense)) {
+        Invoke-WebRequest -Uri $editorDependencies.YamnetLicenseUrl -OutFile $editorYamnetLicense -UseBasicParsing
+    }
+}
 function Restore-EditorReleaseMirror([string]$DownloadError) {
     if (!$env:GH_REPO -or !(Get-Command gh -ErrorAction SilentlyContinue)) { throw "$DownloadError Restore the matching portable ZIP with -MediaBundlePath, or set GH_REPO and authenticate gh to use the private release mirror." }
     Write-Output "Upstream media unavailable; trying the pinned release mirror $($editorDependencies.MediaMirrorTag)."
@@ -74,6 +105,7 @@ if ($LegacyOracle -and !(Test-Path -LiteralPath (Join-Path $editorTools 'dotnet\
 if ($MediaBundlePath) {
     if ($FfmpegDirectory) { throw 'Use either MediaBundlePath or FfmpegDirectory, not both.' }
     Restore-EditorMediaBundle $MediaBundlePath
+    Ensure-EditorMlDependencies
     return
 }
 $editorReuseApp = $false
@@ -97,14 +129,14 @@ $editorVendorMpv = Join-Path $editorVendor 'mpv\libmpv-2.dll'
 if (!(Test-Path -LiteralPath $editorVendorMpv) -or (Get-FileHash -LiteralPath $editorVendorMpv -Algorithm SHA256).Hash -ne $editorDependencies.MpvLibrarySha256) {
     $editorMpvArchive = Join-Path $editorTools 'libmpv.zip'
     try { Get-VerifiedArchive $editorDependencies.MpvUrl $editorMpvArchive 'SHA256' $editorDependencies.MpvSha256 }
-    catch { Restore-EditorReleaseMirror $_.Exception.Message; return }
+    catch { Restore-EditorReleaseMirror $_.Exception.Message; Ensure-EditorMlDependencies; return }
     Expand-Archive -LiteralPath $editorMpvArchive -DestinationPath (Join-Path $editorVendor 'mpv') -Force
     Remove-Item -LiteralPath $editorMpvArchive -Force
 }
 if (!$FfmpegDirectory) {
     $editorFfmpegArchive = Join-Path $editorTools 'ffmpeg-shared.zip'
     try { Get-VerifiedArchive $editorDependencies.FfmpegUrl $editorFfmpegArchive 'SHA256' $editorDependencies.FfmpegArchiveSha256 }
-    catch { Restore-EditorReleaseMirror $_.Exception.Message; return }
+    catch { Restore-EditorReleaseMirror $_.Exception.Message; Ensure-EditorMlDependencies; return }
     $editorFfmpegExtract = Join-Path $editorTools 'ffmpeg-shared'
     $editorFfmpegFolder = [IO.Path]::GetFileNameWithoutExtension($editorDependencies.FfmpegUrl)
     $FfmpegDirectory = Join-Path $editorFfmpegExtract "$editorFfmpegFolder\bin"
@@ -126,33 +158,6 @@ if ($editorFfmpegExtract -and (Test-Path -LiteralPath $editorFfmpegExtract)) {
     if ($editorVerifiedExtract -ne [IO.Path]::GetFullPath((Join-Path $editorTools 'ffmpeg-shared'))) { throw 'Extraction cleanup safety check failed.' }
     Remove-Item -LiteralPath $editorVerifiedExtract -Recurse -Force
 }
-$editorVendorMl = Join-Path $editorVendor 'ml'
-New-Item -ItemType Directory -Path $editorVendorMl -Force | Out-Null
-$editorVendorOrt = Join-Path $editorVendorMl 'onnxruntime.dll'
-if (!(Test-Path -LiteralPath $editorVendorOrt) -or (Get-FileHash -LiteralPath $editorVendorOrt -Algorithm SHA256).Hash -ne $editorDependencies.OnnxRuntimeLibrarySha256) {
-    $editorOrtArchive = Join-Path $editorTools 'onnxruntime.zip'
-    Get-VerifiedArchive $editorDependencies.OnnxRuntimeUrl $editorOrtArchive 'SHA256' $editorDependencies.OnnxRuntimeArchiveSha256
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $editorOrtZip = [IO.Compression.ZipFile]::OpenRead([IO.Path]::GetFullPath($editorOrtArchive))
-    try {
-        foreach ($editorEntry in $editorOrtZip.Entries) {
-            if ($editorEntry.FullName -match 'runtimes/win-x64/native/onnxruntime\.dll$') {
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($editorEntry, $editorVendorOrt, $true)
-            } elseif ($editorEntry.FullName -match 'ThirdPartyNotices\.txt$') {
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($editorEntry, (Join-Path $editorVendorMl 'onnxruntime-ThirdPartyNotices.txt'), $true)
-            }
-        }
-    } finally { $editorOrtZip.Dispose() }
-    Remove-Item -LiteralPath $editorOrtArchive -Force
-    if ((Get-FileHash -LiteralPath $editorVendorOrt -Algorithm SHA256).Hash -ne $editorDependencies.OnnxRuntimeLibrarySha256) { throw 'ONNX Runtime library checksum mismatch.' }
-}
-$editorVendorYamnet = Join-Path $editorVendorMl 'yamnet.onnx'
-if (!(Test-Path -LiteralPath $editorVendorYamnet) -or (Get-FileHash -LiteralPath $editorVendorYamnet -Algorithm SHA256).Hash -ne $editorDependencies.YamnetSha256) {
-    Get-VerifiedArchive $editorDependencies.YamnetUrl $editorVendorYamnet 'SHA256' $editorDependencies.YamnetSha256
-}
-$editorYamnetLicense = Join-Path $editorVendorMl 'yamnet-Apache-2.0.txt'
-if (!(Test-Path -LiteralPath $editorYamnetLicense)) {
-    Invoke-WebRequest -Uri $editorDependencies.YamnetLicenseUrl -OutFile $editorYamnetLicense -UseBasicParsing
-}
+Ensure-EditorMlDependencies
 $editorDependencies | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $editorVendor 'dependencies.json')
 Write-Output 'Workspace dependencies are ready.'
