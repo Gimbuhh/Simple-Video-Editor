@@ -512,6 +512,9 @@ impl EditorApp {
                                 self.library_preview = false;
                                 self.playhead = 0.0;
                                 self.highlight.clear();
+                                if self.editor.metadata().sources.is_empty() {
+                                    self.clear_preview();
+                                }
                                 self.sync_selection();
                                 self.update_dirty();
                                 self.request_key.clear();

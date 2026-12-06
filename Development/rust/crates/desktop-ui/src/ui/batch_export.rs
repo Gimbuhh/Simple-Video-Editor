@@ -19,6 +19,29 @@ pub(super) struct BatchExportDialog {
     pub error: Option<String>,
 }
 
+fn paint_centered_mono_box(
+    ui: &mut egui::Ui,
+    text: String,
+    size: f32,
+    color: Color32,
+    width: f32,
+    height: f32,
+) -> egui::Response {
+    let font = FontId::monospace(size);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let galley = ui.painter().layout_no_wrap(text, font.clone(), color);
+        let cap_y = theme::cap_center_y(ui, font);
+        let ppp = ui.pixels_per_point();
+        let pos = Pos2::new(
+            (rect.left() * ppp).round() / ppp,
+            ((rect.center().y - cap_y) * ppp).round() / ppp,
+        );
+        ui.painter().with_clip_rect(rect).galley(pos, galley, color);
+    }
+    response
+}
+
 fn sanitize_stem(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
@@ -274,27 +297,13 @@ impl EditorApp {
                             .map(|p| p.display().to_string())
                             .unwrap_or_else(|| "Choose an output folder…".into());
                         let text_w = (ui.available_width() - 84.0).max(120.0);
-                        let (bar_rect, bar_resp) =
-                            ui.allocate_exact_size(Vec2::new(text_w, 24.0), Sense::hover());
-                        let font = FontId::monospace(11.8);
                         let color = if self.batch_export.output_dir.is_some() {
                             theme::TEXT
                         } else {
                             theme::MUTED
                         };
-                        let galley = ui.painter().layout_no_wrap(
-                            folder_text.clone(),
-                            font.clone(),
-                            color,
-                        );
-                        let cap_y = theme::cap_center_y(ui, font);
-                        let ppp = ui.pixels_per_point();
-                        let pos = Pos2::new(
-                            (bar_rect.left() * ppp).round() / ppp,
-                            ((bar_rect.center().y - cap_y) * ppp).round() / ppp,
-                        );
-                        ui.painter().with_clip_rect(bar_rect).galley(pos, galley, color);
-                        bar_resp.on_hover_text(&folder_text);
+                        paint_centered_mono_box(ui, folder_text.clone(), 11.8, color, text_w, 24.0)
+                            .on_hover_text(&folder_text);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if theme::studio_button(
                                 ui,
@@ -336,29 +345,15 @@ impl EditorApp {
                                 ui.set_width((row_w - 22.0).max(200.0));
                                 ui.horizontal(|ui| {
                                     ui.checkbox(&mut item.selected, "");
-                                    let meta_font = FontId::monospace(11.5);
-                                    let meta_text =
-                                        format!("#{} · {:.1}s", item.index, item.duration);
-                                    let (meta_rect, meta_resp) = ui.allocate_exact_size(
-                                        Vec2::new(82.0, 22.0),
-                                        Sense::hover(),
-                                    );
-                                    let meta_galley = ui.painter().layout_no_wrap(
-                                        meta_text,
-                                        meta_font.clone(),
+                                    paint_centered_mono_box(
+                                        ui,
+                                        format!("#{} · {:.1}s", item.index, item.duration),
+                                        11.5,
                                         theme::SECONDARY,
-                                    );
-                                    let meta_cap = theme::cap_center_y(ui, meta_font);
-                                    let ppp = ui.pixels_per_point();
-                                    ui.painter().with_clip_rect(meta_rect).galley(
-                                        Pos2::new(
-                                            (meta_rect.left() * ppp).round() / ppp,
-                                            ((meta_rect.center().y - meta_cap) * ppp).round() / ppp,
-                                        ),
-                                        meta_galley,
-                                        theme::SECONDARY,
-                                    );
-                                    meta_resp.on_hover_text(&item.range_label);
+                                        82.0,
+                                        22.0,
+                                    )
+                                    .on_hover_text(&item.range_label);
 
                                     let ext_w = 34.0;
                                     let field_w =
@@ -370,24 +365,13 @@ impl EditorApp {
                                             .desired_width(field_w)
                                             .hint_text("Filename"),
                                     );
-                                    let ext_font = FontId::monospace(11.5);
-                                    let (ext_rect, _) = ui.allocate_exact_size(
-                                        Vec2::new(ext_w, 22.0),
-                                        Sense::hover(),
-                                    );
-                                    let ext_galley = ui.painter().layout_no_wrap(
+                                    paint_centered_mono_box(
+                                        ui,
                                         ".mp4".into(),
-                                        ext_font.clone(),
+                                        11.5,
                                         theme::MUTED,
-                                    );
-                                    let ext_cap = theme::cap_center_y(ui, ext_font);
-                                    ui.painter().galley(
-                                        Pos2::new(
-                                            (ext_rect.left() * ppp).round() / ppp,
-                                            ((ext_rect.center().y - ext_cap) * ppp).round() / ppp,
-                                        ),
-                                        ext_galley,
-                                        theme::MUTED,
+                                        ext_w,
+                                        22.0,
                                     );
                                 });
                             });

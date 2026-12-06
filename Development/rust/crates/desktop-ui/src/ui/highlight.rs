@@ -30,7 +30,7 @@ pub(super) struct ActiveHighlight {
     pub clip_out: f64,
     pub items: Vec<HighlightRange>,
     pub selected: usize,
-    pub activity_curve: Vec<u8>,
+    pub activity_curve: Arc<[u8]>,
     pub drag: Option<u8>, // 1 = start boundary, 2 = end boundary
 }
 
@@ -84,7 +84,7 @@ impl ActiveHighlight {
             clip_out,
             items,
             selected,
-            activity_curve: report.activity_curve.clone(),
+            activity_curve: Arc::from(report.activity_curve.as_slice()),
             drag: None,
         })
     }
@@ -670,19 +670,23 @@ impl EditorApp {
             return;
         }
 
-        if let Some(active) = self.highlight.active.clone() {
+        if let Some(active) = self.highlight.active.as_ref() {
             let cur = active.current();
             let count = active.items.len();
             let selected = active.selected;
             let adjusted = cur.is_adjusted();
             let dur = (cur.end - cur.start).max(0.0);
+            let cur_start = cur.start;
+            let cur_end = cur.end;
+            let cur_orig_start = cur.orig_start;
+            let cur_orig_end = cur.orig_end;
             let dur_text = if adjusted {
                 format!("{dur:.1}s · Adjusted")
             } else {
                 format!("{dur:.1}s")
             };
-            let range_text = format!("{} – {}", time(cur.start), time(cur.end));
-            let orig_range_text = format!("{} – {}", time(cur.orig_start), time(cur.orig_end));
+            let range_text = format!("{} – {}", time(cur_start), time(cur_end));
+            let orig_range_text = format!("{} – {}", time(cur_orig_start), time(cur_orig_end));
             let dur_tip = if adjusted {
                 format!("Adjusted: {range_text} (suggested: {orig_range_text})")
             } else {

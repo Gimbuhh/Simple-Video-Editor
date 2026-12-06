@@ -13,8 +13,8 @@ A feature and visual update introducing local Suggested highlight trimming, sepa
 
 ### Suggested Highlight
 
-- **Multi-moment timeline detection** — Clicking **Suggest highlight** (or right-clicking a selected video section of at least 15 seconds) analyzes audio and video activity locally using the bundled media tools, with no uploads, and proposes up to four distinct non-overlapping highlights.
-  - Warm amber overlays mark detected ranges on the clip with rounded draggable start and end handles on the active range; clicking any secondary range switches focus to it, and highlight controls (`‹ 1/N ›`, **Preview**, **Accept**, **Keep all (N)**, and dismiss) sit cleanly in the timeline toolbar without overlapping the playhead.
+- **Multi-moment timeline detection** — Clicking **Suggest highlight** (or right-clicking a selected video section of at least 15 seconds) analyzes audio and full-clip RGB24 video activity locally using the bundled media tools, with no uploads, and proposes up to four distinct non-overlapping highlights.
+  - Warm amber overlays mark detected ranges on the clip alongside a subtle activity sparkline ribbon along the video strip, with rounded draggable start and end handles on the active range; clicking any secondary range switches focus to it, and highlight controls (`‹ 1/N ›`, **Preview**, **Accept**, **Keep all (N)**, and dismiss) sit cleanly in the timeline toolbar without overlapping the playhead.
   - Dragging either handle highlights the manually adjusted region in cobalt blue and switches the action to **Apply**, keeping the original suggestion visible in amber for reference.
   - Accepting or applying commits one undoable trim (`Ctrl+Z`) anchored in place so standalone clips start without a leading black gap, while **Keep all (N)** splits multiple detected moments into separate timeline clips in one undoable edit while preserving other sections, gaps, and independent audio items.
   - Quiet, static, low-confidence, or short clips abstain cleanly instead of proposing a noisy cut, and results cache under the generated preview cache.
@@ -42,6 +42,7 @@ A feature and visual update introducing local Suggested highlight trimming, sepa
 - **Cleaner preview stage** — **Software preview** now lives at the top of the **…** menu, keeping the preview area unobstructed above SDR clips.
 - **Inline project rename** — Clicking the project title in the top bar renames the project inline.
 - **Perceptual-dB waveforms** — Timeline waveforms render on a perceptual decibel scale that reflects per-clip volume and mute state.
+- **Remembered window placement** — The editor opens centered on first launch and remembers your last window position, size, monitor, and maximized state across restarts.
 
 ### Performance & Compatibility
 

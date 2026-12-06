@@ -195,9 +195,10 @@ impl Tools {
             return Ok(cached);
         }
 
-        // 1. Extract full-range 10 Hz audio features (typically 60-250 ms).
-        //    When a recording has 2+ tracks (e.g. Shadowplay game + mic),
-        //    decode primary and companion tracks in parallel.
+        // 1. Extract full-range 10 Hz audio features (~240 ms in release).
+        //    Run audio before video so two FFmpeg processes do not contend for
+        //    disk I/O on the same multi-gigabyte MP4 (and so quiet recordings
+        //    exit early without touching video decode).
         let audio_timer = Instant::now();
         let audio_tracks = if source.audio.is_empty() {
             Vec::new()
@@ -222,8 +223,8 @@ impl Tools {
                     low_priority: options.low_priority,
                 };
                 let (primary_res, secondary_res) = std::thread::scope(|s| {
-                    let h1 = s.spawn(|| extract_audio_bins(&primary_job, cancel));
-                    let h2 = s.spawn(|| extract_audio_bins(&secondary_job, cancel));
+                    let h1 = s.spawn(move || extract_audio_bins(&primary_job, cancel));
+                    let h2 = s.spawn(move || extract_audio_bins(&secondary_job, cancel));
                     (
                         h1.join()
                             .unwrap_or_else(|_| Err("Audio worker panicked".into())),
@@ -267,8 +268,8 @@ impl Tools {
 
         // 2. Full-clip RGB24 video extraction.
         //    For clips >= 20 s, try a fast keyframe-only D3D11VA pass first: on
-        //    Shadowplay/OBS recordings (0.5-2 s GOP) this decodes the ENTIRE
-        //    3-minute 1440p60 clip in ~1.3 s with zero blind spots. For sparse-GOP
+        //    Shadowplay/OBS recordings (0.5-2 s GOP) this decodes the entire
+        //    3-minute 1440p60 clip in ~1.5 s with zero blind spots. For sparse-GOP
         //    or static recordings, fall back automatically to uniform decode.
         let video_timer = Instant::now();
         let sample_fps = if source.width >= 1920 || source.height >= 1080 || span > 60.0 {
@@ -734,16 +735,7 @@ fn extract_audio_bins(job: &ExtractJob<'_>, cancel: &Cancel) -> Result<Vec<Audio
         Ok(bins)
     });
 
-    loop {
-        if cancel.load(Ordering::Acquire) {
-            let _ = child.kill();
-        }
-        if child.try_wait()?.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let status = child.wait()?;
+    let status = wait_cancelable_child(&mut child, cancel)?;
     let bins = worker
         .join()
         .map_err(|_| "Audio analysis worker failed")??;
@@ -754,48 +746,33 @@ fn extract_audio_bins(job: &ExtractJob<'_>, cancel: &Cancel) -> Result<Vec<Audio
     Ok(bins)
 }
 
-fn extract_video_full_nokey(
-    job: &ExtractJob<'_>,
-    sample_fps: f64,
-    prefer_hw: bool,
-    target_bins: usize,
+fn wait_cancelable_child(
+    child: &mut std::process::Child,
     cancel: &Cancel,
-) -> Result<Option<Vec<VideoBin>>> {
-    if prefer_hw {
-        match extract_video_full_nokey_inner(job, sample_fps, true, target_bins, cancel) {
-            Ok(res) => return Ok(res),
-            Err(err) => {
-                if cancel.load(Ordering::Acquire) {
-                    return Err(err);
-                }
-            }
+) -> Result<std::process::ExitStatus> {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
         }
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
-    match extract_video_full_nokey_inner(job, sample_fps, false, target_bins, cancel) {
-        Ok(res) => Ok(res),
-        Err(err) if cancel.load(Ordering::Acquire) => Err(err),
-        Err(_) => Ok(None),
-    }
+    Ok(child.wait()?)
 }
 
-fn extract_video_full_nokey_inner(
+fn build_video_decode_args(
     job: &ExtractJob<'_>,
     sample_fps: f64,
     use_d3d11va: bool,
-    target_bins: usize,
-    cancel: &Cancel,
-) -> Result<Option<Vec<VideoBin>>> {
-    use std::os::windows::process::CommandExt;
-    check_cancel(cancel)?;
-    let mut args = vec![
-        "-v".to_owned(),
-        "error".to_owned(),
-        "-nostdin".to_owned(),
-        "-skip_frame".to_owned(),
-        "nokey".to_owned(),
-        "-flags2".to_owned(),
-        "fast".to_owned(),
-    ];
+    nokey: bool,
+) -> Result<Vec<String>> {
+    let mut args = vec!["-v".to_owned(), "error".to_owned(), "-nostdin".to_owned()];
+    if nokey {
+        args.extend(["-skip_frame".to_owned(), "nokey".to_owned()]);
+    }
+    args.extend(["-flags2".to_owned(), "fast".to_owned()]);
     if use_d3d11va {
         args.extend([
             "-hwaccel".to_owned(),
@@ -846,7 +823,43 @@ fn extract_video_full_nokey_inner(
         "rawvideo".to_owned(),
         "pipe:1".to_owned(),
     ]);
+    Ok(args)
+}
 
+fn extract_video_full_nokey(
+    job: &ExtractJob<'_>,
+    sample_fps: f64,
+    prefer_hw: bool,
+    target_bins: usize,
+    cancel: &Cancel,
+) -> Result<Option<Vec<VideoBin>>> {
+    if prefer_hw {
+        match extract_video_full_nokey_inner(job, sample_fps, true, target_bins, cancel) {
+            Ok(res) => return Ok(res),
+            Err(err) => {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    match extract_video_full_nokey_inner(job, sample_fps, false, target_bins, cancel) {
+        Ok(res) => Ok(res),
+        Err(err) if cancel.load(Ordering::Acquire) => Err(err),
+        Err(_) => Ok(None),
+    }
+}
+
+fn extract_video_full_nokey_inner(
+    job: &ExtractJob<'_>,
+    sample_fps: f64,
+    use_d3d11va: bool,
+    target_bins: usize,
+    cancel: &Cancel,
+) -> Result<Option<Vec<VideoBin>>> {
+    use std::os::windows::process::CommandExt;
+    check_cancel(cancel)?;
+    let args = build_video_decode_args(job, sample_fps, use_d3d11va, true)?;
     let mut child = Command::new(job.ffmpeg)
         .creation_flags(spawn_flags(job.low_priority))
         .args(&args)
@@ -927,16 +940,7 @@ fn extract_video_full_nokey_inner(
         })
     });
 
-    loop {
-        if cancel.load(Ordering::Acquire) {
-            let _ = child.kill();
-        }
-        if child.try_wait()?.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let status = child.wait()?;
+    let status = wait_cancelable_child(&mut child, cancel)?;
     let sampled = worker
         .join()
         .map_err(|_| "Video analysis worker failed")??;
@@ -980,66 +984,7 @@ fn extract_video_window_inner(
 ) -> Result<Vec<VideoBin>> {
     use std::os::windows::process::CommandExt;
     check_cancel(cancel)?;
-    let mut args = vec![
-        "-v".to_owned(),
-        "error".to_owned(),
-        "-nostdin".to_owned(),
-        "-flags2".to_owned(),
-        "fast".to_owned(),
-    ];
-    if use_d3d11va {
-        args.extend([
-            "-hwaccel".to_owned(),
-            "d3d11va".to_owned(),
-            "-hwaccel_output_format".to_owned(),
-            "d3d11".to_owned(),
-        ]);
-    } else {
-        let threads = if job.low_priority { "2" } else { "4" };
-        args.extend([
-            "-threads".to_owned(),
-            threads.to_owned(),
-            "-filter_threads".to_owned(),
-            "1".to_owned(),
-        ]);
-    }
-    if job.range_start > 0.001 {
-        args.push("-ss".to_owned());
-        args.push(format!("{:.3}", job.range_start));
-    }
-    args.push("-i".to_owned());
-    args.push(
-        job.path
-            .to_str()
-            .ok_or("Invalid recording path")?
-            .to_owned(),
-    );
-    args.push("-t".to_owned());
-    args.push(format!("{:.3}", job.duration));
-    let filter = if use_d3d11va {
-        // Drop to sample_fps on GPU before hwdownload so we only transfer ~2 frames/s
-        // over PCIe instead of all 60 fps. Supports both 8-bit SDR (nv12) and 10-bit HDR (p010).
-        format!(
-            "fps={sample_fps},hwdownload,format=nv12|p010,scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=fast_bilinear,format=rgb24"
-        )
-    } else {
-        format!(
-            "fps={sample_fps},scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=fast_bilinear,format=rgb24"
-        )
-    };
-    args.extend([
-        "-map".to_owned(),
-        format!("0:{}", job.stream_index),
-        "-an".to_owned(),
-        "-sn".to_owned(),
-        "-dn".to_owned(),
-        "-vf".to_owned(),
-        filter,
-        "-f".to_owned(),
-        "rawvideo".to_owned(),
-        "pipe:1".to_owned(),
-    ]);
-
+    let args = build_video_decode_args(job, sample_fps, use_d3d11va, false)?;
     let mut child = Command::new(job.ffmpeg)
         .creation_flags(spawn_flags(job.low_priority))
         .args(&args)
@@ -1095,16 +1040,7 @@ fn extract_video_window_inner(
         Ok(raw_bins)
     });
 
-    loop {
-        if cancel.load(Ordering::Acquire) {
-            let _ = child.kill();
-        }
-        if child.try_wait()?.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let status = child.wait()?;
+    let status = wait_cancelable_child(&mut child, cancel)?;
     let sampled = worker
         .join()
         .map_err(|_| "Video analysis worker failed")??;
@@ -1291,27 +1227,34 @@ fn compute_video_bin_rgb(
         / top_count as f32;
 
     // Outer-ring median captures whole-frame camera pan/turn independently of
-    // center crosshair/target activity.
-    let mut outer_vals = Vec::with_capacity(22);
-    let mut center_vals = Vec::with_capacity(12);
-    let mut hud_excess = Vec::with_capacity(16);
+    // center crosshair/target activity (stack-allocated, zero heap churn per frame).
+    let mut outer_vals = [0.0_f32; 22];
+    let mut outer_len = 0_usize;
+    let mut center_vals = [0.0_f32; 12];
+    let mut center_len = 0_usize;
+    let mut hud_excess = [0.0_f32; 16];
+    let mut hud_len = 0_usize;
     for by in 0..GRID_ROWS {
         for bx in 0..GRID_COLS {
             let val = raw_blocks[by * GRID_COLS + bx];
-            if is_outer_block(bx, by) {
-                outer_vals.push(val);
+            if is_outer_block(bx, by) && outer_len < outer_vals.len() {
+                outer_vals[outer_len] = val;
+                outer_len += 1;
             }
-            if is_center_block(bx, by) {
-                center_vals.push(val);
+            if is_center_block(bx, by) && center_len < center_vals.len() {
+                center_vals[center_len] = val;
+                center_len += 1;
             }
-            if is_hud_block(bx, by) {
-                hud_excess.push((val - 1.10 * median_block).max(0.0));
+            if is_hud_block(bx, by) && hud_len < hud_excess.len() {
+                hud_excess[hud_len] = (val - 1.10 * median_block).max(0.0);
+                hud_len += 1;
             }
         }
     }
-    outer_vals.sort_by(|a, b| a.total_cmp(b));
-    let outer_median = outer_vals
-        .get(outer_vals.len() / 2)
+    let outer_slice = &mut outer_vals[..outer_len];
+    outer_slice.sort_by(|a, b| a.total_cmp(b));
+    let outer_median = outer_slice
+        .get(outer_slice.len() / 2)
         .copied()
         .unwrap_or(median_block);
 
@@ -1324,13 +1267,15 @@ fn compute_video_bin_rgb(
         1.0
     };
 
-    center_vals.sort_by(|a, b| b.total_cmp(a));
+    let center_slice = &mut center_vals[..center_len];
+    center_slice.sort_by(|a, b| b.total_cmp(a));
     let center_top =
-        center_vals.iter().take(3).sum::<f32>() / (center_vals.len().clamp(1, 3) as f32);
+        center_slice.iter().take(3).sum::<f32>() / (center_slice.len().clamp(1, 3) as f32);
     let center_focus = (center_top - 1.05 * outer_median).max(0.0) * pan_stability;
 
-    hud_excess.sort_by(|a, b| b.total_cmp(a));
-    let hud_top = hud_excess.iter().take(2).sum::<f32>() / (hud_excess.len().clamp(1, 2) as f32);
+    let hud_slice = &mut hud_excess[..hud_len];
+    hud_slice.sort_by(|a, b| b.total_cmp(a));
+    let hud_top = hud_slice.iter().take(2).sum::<f32>() / (hud_slice.len().clamp(1, 2) as f32);
     let hud_vivid_ratio = hud_crisp_pixels as f32 / (hud_total_pixels.max(1) as f32);
     let hud_burst = (hud_top + 0.38 * hud_vivid_ratio) * pan_stability;
 
