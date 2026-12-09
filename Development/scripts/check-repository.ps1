@@ -15,8 +15,6 @@ foreach ($editorRelative in $editorRequired) {
 }
 $editorChangelog = Get-Content -LiteralPath (Join-Path $editorWorkspace 'CHANGELOG.md') -Raw
 if ($editorChangelog -notmatch "(?m)^## $([regex]::Escape($editorVersion))\s") { throw 'The changelog must contain the application version.' }
-$editorReadme = Get-Content -LiteralPath (Join-Path $editorWorkspace 'README.md') -Raw
-if (!$editorReadme.Contains("Version $editorVersion")) { throw 'Update the README version to match the app.' }
 $editorMarkdown = @(Get-Item -LiteralPath (Join-Path $editorWorkspace 'README.md'),(Join-Path $editorWorkspace 'CONTRIBUTING.md'),(Join-Path $editorWorkspace 'SECURITY.md'),(Join-Path $editorDevelopment 'README.md'))
 $editorMarkdown += Get-ChildItem -LiteralPath (Join-Path $editorWorkspace 'docs'),(Join-Path $editorWorkspace 'release-notes') -Filter '*.md' -File -Recurse
 foreach ($editorFile in $editorMarkdown) {
