@@ -6,15 +6,6 @@ A fast, portable Windows video editor for trimming, combining, and exporting loc
 
 No installer, no account, and no cloud uploads. Everything—including automatic highlight detection and hardware-accelerated export—runs 100% locally on your PC.
 
-## What's new in Version 1.2.0
-
-- **Suggested highlight**: Automatically finds the best moments in recordings (15 seconds or longer) using local audio, motion, on-screen event text, and an offline audio classifier. Preview each suggestion on the timeline, fine-tune the edges, accept one, or keep all of them as separate clips.
-- **One-button Shadowplay & Stream Deck capture**: Hit a single button while gaming to save an Instant Replay and have Simple Video Editor catch it quietly in the background—each new clip opens in its own tab, already parked on the suggested highlight.
-- **Redesigned workspace**: Clean studio layout with **Clips** on the left, **Trim / Audio / Video / Export** tabs on the right, multi-tab projects, and crisp timeline filmstrips and waveforms.
-- **Batch export**: Export every clip on the timeline to its own MP4 file in one step with **Export clips…**.
-
-Project files remain compatible with 1.1.0, but projects saved in 1.1 or 1.2 cannot be opened in 1.0.x. See the [1.2.0 release notes](release-notes/1.2.0.md) for the full list of changes.
-
 ## Getting started
 
 1. Download and extract the complete portable ZIP from [Windows releases](https://github.com/Gimbuhh/simple-video-editor/releases) *(requires access to this private repository)*.
@@ -89,4 +80,4 @@ The version in `Development/rust/crates/desktop-ui/Cargo.toml` is authoritative 
 
 ---
 
-[User guide](docs/user-guide.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE) · [Dependency notices](THIRD-PARTY-NOTICES.md) · [Rewrite evidence](docs/rust-rewrite-status.md)
+[User guide](docs/user-guide.md) · [Version 1.2.0 release notes](release-notes/1.2.0.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE) · [Dependency notices](THIRD-PARTY-NOTICES.md) · [Rewrite evidence](docs/rust-rewrite-status.md)
