@@ -332,11 +332,16 @@ impl Player {
             }
             let event = self.poll_event(0.005)?;
             // time-pos can report the requested timestamp before a frame is
-            // presented. Wait for the SEEK -> PLAYBACK_RESTART completion.
+            // presented. Wait for SEEK -> PLAYBACK_RESTART completion, or an
+            // immediate EOF settle when seeking past the final video packet
+            // while keep-open=yes retains the last frame.
             if event == 20 {
                 seeking = true;
             }
-            if event == 21 && seeking && self.property("seeking").as_deref() == Some("no") {
+            if seeking
+                && self.property("seeking").as_deref() == Some("no")
+                && (event == 21 || self.property("eof-reached").as_deref() == Some("yes"))
+            {
                 return Ok(true);
             }
         }

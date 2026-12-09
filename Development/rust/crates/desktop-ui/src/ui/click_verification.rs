@@ -1,25 +1,26 @@
 use super::*;
+use crate::verification::{ClickPhase, VerifyPhase};
 
 impl EditorApp {
     pub(super) fn verify_clip_clicks(
         &mut self,
         test: &mut crate::verification::Verification,
     ) -> media_engine::Result<bool> {
-        if test.phase != 34 || test.click_case >= 10 {
+        if test.phase != VerifyPhase::TrimDragStart || test.click_case >= 10 {
             return Ok(false);
         }
         let playing = test.click_case >= 5;
         let point = test.click_case % 5;
         match test.click_phase {
-            0 => {
+            ClickPhase::SeekBaseline => {
                 self.playing = false;
                 self.seek(0.2);
-                test.click_phase = 1;
+                test.click_phase = ClickPhase::ClickPress;
             }
-            1 if self
-                .playback
-                .as_ref()
-                .is_some_and(|p| p.status().ready && p.status().generation == self.generation) =>
+            ClickPhase::ClickPress
+                if self.playback.as_ref().is_some_and(|p| {
+                    p.status().ready && p.status().generation == self.generation
+                }) =>
             {
                 self.playing = playing;
                 let rect = self.controls["first-clip"];
@@ -35,16 +36,17 @@ impl EditorApp {
                 };
                 test.anchor = Some(Pos2::new(x, y));
                 test.pointer(test.anchor.unwrap(), Some(true));
-                test.click_phase = 2;
+                test.click_phase = ClickPhase::ClickRelease;
             }
-            2 => {
+            ClickPhase::ClickRelease => {
                 test.pointer(test.anchor.unwrap(), Some(false));
-                test.click_phase = 3;
+                test.click_phase = ClickPhase::VerifyClick;
             }
-            3 if self.settling.is_none()
-                && self.playback.as_ref().is_some_and(|p| {
-                    p.status().ready && p.status().generation == self.generation
-                }) =>
+            ClickPhase::VerifyClick
+                if self.settling.is_none()
+                    && self.playback.as_ref().is_some_and(|p| {
+                        p.status().ready && p.status().generation == self.generation
+                    }) =>
             {
                 if self.playing != playing
                     || self.editor.timeline().clips() != test.expected.as_ref().unwrap()
@@ -79,12 +81,12 @@ impl EditorApp {
                 self.playing = false;
                 self.seek(0.25);
                 test.click_case += 1;
-                test.click_phase = 0;
+                test.click_phase = ClickPhase::SeekBaseline;
                 if test.click_case == 10 {
                     test.checks.push("Video/linked-audio clicks preserve playing and paused intent, and resize hit bands select first/last frames without editing or selecting the next clip".into());
                 }
             }
-            _ => {}
+            ClickPhase::ClickPress | ClickPhase::VerifyClick => {}
         }
         Ok(true)
     }

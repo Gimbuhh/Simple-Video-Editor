@@ -23,6 +23,18 @@ The bundle uses BtbN's `n8.1.3-14-g330caae0c1-win64-gpl-shared-8.1` build from `
 
 The archive hash, installed executable/DLL hashes, and origins are recorded in `licenses/dependencies.json` beside this document. Keep the complete `bin` folder together; the shared executables require its DLLs.
 
+## ONNX Runtime and YAMNet (local highlight audio analysis)
+
+The portable folder includes `onnxruntime.dll` (Microsoft ONNX Runtime `1.32.0`, MIT License) and `yamnet.onnx` (Google YAMNet AudioSet classifier, Apache License 2.0) for offline audio event classification during Suggested highlight analysis.
+
+- ONNX Runtime package: https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.32.0
+- ONNX Runtime notices: bundled as `licenses/onnxruntime-ThirdPartyNotices.txt`.
+- YAMNet upstream source: https://github.com/tensorflow/models/tree/master/research/audioset/yamnet
+- YAMNet ONNX export: https://huggingface.co/mydubber-org/yamnet-onnx
+- YAMNet license: bundled as `licenses/yamnet-Apache-2.0.txt` (Apache License 2.0).
+
+Both files are checksum-verified against `licenses/dependencies.json` before execution.
+
 ## Rust desktop application
 
 The Rust application uses egui/eframe 0.32.3 with wgpu 25.0.2 (Direct3D 12), AccessKit and

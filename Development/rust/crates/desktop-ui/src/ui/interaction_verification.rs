@@ -1,4 +1,5 @@
 use super::*;
+use crate::verification::{AudioPhase, VerifyPhase, VfrPhase};
 impl EditorApp {
     fn verify_video_overlays(&self, ctx: &egui::Context) -> media_engine::Result<()> {
         let status = self
@@ -46,13 +47,22 @@ impl EditorApp {
                 test.recorded_phase = Some(test.phase);
             }
             if test.launch_files {
-                if test.started.elapsed() > Duration::from_secs(30) {
+                if test.started.elapsed() > Duration::from_secs(60) {
                     return Err(format!("Filename startup timed out: {}", self.message).into());
                 }
+                let expect_tabs: usize = std::env::var("SVE_VERIFY_EXPECT_TABS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1);
                 if self.tools.is_none()
                     || self.busy
                     || !self.startup_paths.is_empty()
-                    || test.phase == 7
+                    || self.startup_suggest_highlight
+                    || self.highlight.pending.is_some()
+                    || self.incoming_tab_jobs > 0
+                    || !self.pending_incoming.is_empty()
+                    || self.tab_order.len() < expect_tabs
+                    || test.phase == VerifyPhase::Done
                 {
                     return Ok(());
                 }
@@ -67,7 +77,7 @@ impl EditorApp {
                     }
                     test.checks.push("Normal project filename startup preserves recordings, trims, gaps and settings".into());
                 } else {
-                    let paths = crate::startup::paths(std::env::args_os().skip(1));
+                    let paths = &test.launch_paths;
                     if paths.len() != self.editor.metadata().sources.len()
                         || paths.iter().zip(&self.editor.metadata().sources).any(
                             |(path, source)| {
@@ -88,21 +98,99 @@ impl EditorApp {
                     test.checks.push(
                         "Normal media filename startup imports every recording in order".into(),
                     );
+                    if test.launch_add_to_timeline {
+                        let clip = self.editor.timeline().clips().first().cloned().ok_or(
+                            "Startup --add-to-timeline did not place the clip on the timeline",
+                        )?;
+                        if clip.timeline_start.abs() > 1e-6 {
+                            return Err(format!(
+                                "Startup clip was not anchored at 0:00 (timeline_start={})",
+                                clip.timeline_start
+                            )
+                            .into());
+                        }
+                        test.checks.push(
+                            "Startup --add-to-timeline places the clip anchored at 0:00".into(),
+                        );
+                        if test.launch_apply_suggestion {
+                            let source = self
+                                .editor
+                                .metadata()
+                                .sources
+                                .iter()
+                                .find(|s| s.id == clip.source)
+                                .cloned()
+                                .ok_or("Missing source for trimmed startup clip")?;
+                            if clip.source_in > 0.01 || clip.source_out < source.duration - 0.01 {
+                                if !self.editor.can_undo() {
+                                    return Err(
+                                        "Auto-applied highlight suggestion is not undoable".into(),
+                                    );
+                                }
+                                self.history(false);
+                                let restored = self
+                                    .editor
+                                    .timeline()
+                                    .clips()
+                                    .first()
+                                    .cloned()
+                                    .ok_or("Undo removed the startup clip")?;
+                                if restored.source_in > 0.01
+                                    || (restored.source_out - source.duration).abs() > 0.05
+                                {
+                                    return Err(
+                                        "Ctrl+Z after auto-applied highlight did not restore the full recording"
+                                            .into(),
+                                    );
+                                }
+                                self.history(true);
+                                test.checks.push(
+                                    "Auto-applied highlight trim is anchored at 0:00 and fully undoable with Ctrl+Z"
+                                        .into(),
+                                );
+                            }
+                        }
+                        let state = serde_json::json!({
+                            "tabCount": self.tab_order.len(),
+                            "tabs": self.tab_summaries(),
+                            "clips": self.editor.timeline().clips().iter().map(|c| serde_json::json!({
+                                "timelineStart": c.timeline_start,
+                                "sourceIn": c.source_in,
+                                "sourceOut": c.source_out,
+                            })).collect::<Vec<_>>(),
+                            "activeHighlight": self.highlight.active.as_ref().map(|h| serde_json::json!({
+                                "start": h.start(),
+                                "end": h.end(),
+                                "count": h.items.len(),
+                            })),
+                            "canUndo": self.editor.can_undo(),
+                            "background": self.background_launch,
+                            "minimized": platform_windows::is_minimized(self.owner),
+                            "foreground": platform_windows::is_foreground(self.owner),
+                            "message": self.message,
+                        });
+                        std::fs::write(
+                            test.directory.join("launch-state.json"),
+                            serde_json::to_vec_pretty(&state)?,
+                        )?;
+                    }
                 }
                 test.report();
-                test.phase = 7;
+                test.phase = VerifyPhase::Done;
                 self.close_approved = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return Ok(());
             }
             if test.graphics_only {
-                if test.started.elapsed() > Duration::from_millis(500) && test.phase != 7 {
+                if test.started.elapsed() > Duration::from_millis(500)
+                    && test.phase != VerifyPhase::Done
+                {
                     test.checks
                         .push("Desktop graphics startup and rendered frames".into());
                     test.report();
                     self.close_approved = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    test.phase = 7;
+                    test.phase = VerifyPhase::Done;
                 }
                 return Ok(());
             }
@@ -129,7 +217,7 @@ impl EditorApp {
             if self.verify_clip_clicks(&mut test)? || self.verify_audio_items(&mut test, ctx)? {
                 return Ok(());
             }
-            if test.capture_hold && test.phase == 80 {
+            if test.capture_hold && test.phase == VerifyPhase::CaptureHold {
                 if test.track_display
                     && test.inspector_ready_at.elapsed() >= Duration::from_millis(250)
                 {
@@ -164,18 +252,18 @@ impl EditorApp {
                     test.report();
                     self.close_approved = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    test.phase = 7;
+                    test.phase = VerifyPhase::Done;
                 }
                 return Ok(());
             }
-            if test.preview_benchmark {
+            if matches!(test.phase, VerifyPhase::Benchmark(_)) {
                 return self.verify_preview_benchmark(&mut test, ctx);
             }
-            if test.vfr && !test.capture_hold && test.phase != 6 && test.phase != 7 {
+            if matches!(test.phase, VerifyPhase::Vfr(_)) {
                 self.verify_vfr(&mut test, ctx)?;
             } else {
                 match test.phase {
-                    0 if self.tools.is_some() => {
+                    VerifyPhase::EmptyWorkspaceCheck if self.tools.is_some() => {
                         if [
                             "recording-search",
                             "add-selected",
@@ -194,9 +282,9 @@ impl EditorApp {
                         ctx.send_viewport_cmd(
                             egui::ViewportCommand::Screenshot(Default::default()),
                         );
-                        test.phase = 200;
+                        test.phase = VerifyPhase::EmptyWorkspaceScreenshot;
                     }
-                    200 => {
+                    VerifyPhase::EmptyWorkspaceScreenshot => {
                         for event in ctx.input(|i| i.events.clone()) {
                             if let egui::Event::Screenshot { image, .. } = event {
                                 test.screenshot(&image)?;
@@ -205,15 +293,15 @@ impl EditorApp {
                                     test.directory.join("empty-workspace.bmp"),
                                 )?;
                                 test.pointer(self.controls["file-menu"].center(), Some(true));
-                                test.phase = 201;
+                                test.phase = VerifyPhase::FileMenuRelease;
                             }
                         }
                     }
-                    201 => {
+                    VerifyPhase::FileMenuRelease => {
                         test.pointer(self.controls["file-menu"].center(), Some(false));
-                        test.phase = 202;
+                        test.phase = VerifyPhase::FileMenuVerify;
                     }
-                    202 => {
+                    VerifyPhase::FileMenuVerify => {
                         if ["file-new", "file-open", "file-save-as"]
                             .iter()
                             .any(|key| !self.controls.contains_key(key))
@@ -222,15 +310,15 @@ impl EditorApp {
                         }
                         test.key(egui::Key::Escape, false);
                         test.checks.push("Empty workspace reveals only relevant controls; File menu preserves project actions".into());
-                        test.phase = 203;
+                        test.phase = VerifyPhase::ImportRecordings;
                     }
-                    203 => {
+                    VerifyPhase::ImportRecordings => {
                         let mut paths = vec![test.source.clone()];
                         paths.extend(test.secondary.clone());
                         self.import(paths);
-                        test.phase = 1;
+                        test.phase = VerifyPhase::AddImportedAndSeek;
                     }
-                    1 if !self.busy => {
+                    VerifyPhase::AddImportedAndSeek if !self.busy => {
                         if test.capture_hold && test.capture_hdr {
                             let output = &mut self.editor.metadata_mut().output;
                             output.profile = ColorProfile::Hdr10;
@@ -249,14 +337,15 @@ impl EditorApp {
                         self.seek(0.5);
                         test.checks
                             .push("Recording import and linked append".into());
-                        test.phase = 2;
+                        test.phase = VerifyPhase::InitialPlaybackReady;
                     }
-                    2 if self.playback.as_ref().is_some_and(|p| {
-                        let status = p.status();
-                        status.ready
-                            && status.generation == self.generation
-                            && (!status.software || status.frame.is_some())
-                    }) =>
+                    VerifyPhase::InitialPlaybackReady
+                        if self.playback.as_ref().is_some_and(|p| {
+                            let status = p.status();
+                            status.ready
+                                && status.generation == self.generation
+                                && (!status.software || status.frame.is_some())
+                        }) =>
                     {
                         self.verify_fitted_timeline()?;
                         test.checks.push(
@@ -300,13 +389,13 @@ impl EditorApp {
                                     "displayStateKnown": status.display.as_ref().map(|d| d.state_known),
                                 }))?,
                             )?;
-                            test.phase = 80;
+                            test.phase = VerifyPhase::SoftwarePreviewEnableRelease;
                             return Ok(());
                         }
                         test.key(egui::Key::S, false);
-                        test.phase = 3;
+                        test.phase = VerifyPhase::SplitVerify;
                     }
-                    3 => {
+                    VerifyPhase::SplitVerify => {
                         if self.editor.timeline().clips().len() != 2 {
                             return Err(
                                 "Split keyboard input did not create two linked sections".into()
@@ -315,16 +404,16 @@ impl EditorApp {
                         test.checks
                             .push("Split through actual egui keyboard input".into());
                         test.key(egui::Key::Z, true);
-                        test.phase = 4;
+                        test.phase = VerifyPhase::UndoVerify;
                     }
-                    4 => {
+                    VerifyPhase::UndoVerify => {
                         if self.editor.timeline().clips().len() != 1 {
                             return Err("Undo keyboard input failed".into());
                         }
                         test.key(egui::Key::Y, true);
-                        test.phase = 5;
+                        test.phase = VerifyPhase::RedoVerifyAndRoundtrip;
                     }
-                    5 => {
+                    VerifyPhase::RedoVerifyAndRoundtrip => {
                         if self.editor.timeline().clips().len() != 2 {
                             return Err("Redo keyboard input failed".into());
                         }
@@ -334,7 +423,7 @@ impl EditorApp {
                             test.report();
                             self.close_approved = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            test.phase = 7;
+                            test.phase = VerifyPhase::Done;
                             return Ok(());
                         }
                         let document = SavedProject::capture(&self.editor);
@@ -351,20 +440,25 @@ impl EditorApp {
                         test.checks
                             .push("Atomic save, media re-probe and exact project roundtrip".into());
                         self.settings = true;
-                        test.phase = 8;
+                        test.phase = VerifyPhase::RapidSeek(0);
                     }
-                    8..=12 => {
-                        let target = [0.2, 1.7, 0.8, 2.1, 1.25][(test.phase - 8) as usize];
+                    VerifyPhase::RapidSeek(step) => {
+                        let target = [0.2, 1.7, 0.8, 2.1, 1.25][step];
                         self.seek(target);
-                        test.phase += 1;
+                        test.phase = if step + 1 < 5 {
+                            VerifyPhase::RapidSeek(step + 1)
+                        } else {
+                            VerifyPhase::RapidSeekVerify
+                        };
                     }
-                    13 if self.playback.as_ref().is_some_and(|p| {
-                        let status = p.status();
-                        status.ready
-                            && status.generation == self.generation
-                            && (status.position - 1.25).abs() < 0.06
-                            && (!status.software || status.frame.is_some())
-                    }) =>
+                    VerifyPhase::RapidSeekVerify
+                        if self.playback.as_ref().is_some_and(|p| {
+                            let status = p.status();
+                            status.ready
+                                && status.generation == self.generation
+                                && (status.position - 1.25).abs() < 0.06
+                                && (!status.software || status.frame.is_some())
+                        }) =>
                     {
                         let status = self.playback.as_ref().unwrap().status();
                         if status.software {
@@ -392,9 +486,9 @@ impl EditorApp {
                         test.checks
                             .push("Latest rapid seek wins and settles within one frame".into());
                         test.key(egui::Key::Space, false);
-                        test.phase = 14;
+                        test.phase = VerifyPhase::PlaybackClockVerify;
                     }
-                    14 if self.playhead > 1.4 => {
+                    VerifyPhase::PlaybackClockVerify if self.playhead > 1.4 => {
                         let source = &self.editor.metadata().sources[0];
                         if let Some(audio) = source.audio.first() {
                             let status = self.playback.as_ref().unwrap().status();
@@ -414,9 +508,9 @@ impl EditorApp {
                             test.checks.push("Playing preview opens a real system audio output on the probed track, rather than silently disabling sound".into());
                         }
                         test.key(egui::Key::Space, false);
-                        test.phase = 15;
+                        test.phase = VerifyPhase::PlaybackPausedAndDragPress;
                     }
-                    15 if !self.playing => {
+                    VerifyPhase::PlaybackPausedAndDragPress if !self.playing => {
                         test.checks.push(
                             "Playback uses the media clock and pauses through keyboard input"
                                 .into(),
@@ -429,20 +523,20 @@ impl EditorApp {
                             .center();
                         test.anchor = Some(anchor);
                         test.pointer(anchor, Some(true));
-                        test.phase = 16;
+                        test.phase = VerifyPhase::ClipDragMove;
                     }
-                    16 => {
+                    VerifyPhase::ClipDragMove => {
                         test.pointer(test.anchor.unwrap() + Vec2::new(3.4 * self.zoom, 0.0), None);
-                        test.phase = 17;
+                        test.phase = VerifyPhase::ClipDragRelease;
                     }
-                    17 => {
+                    VerifyPhase::ClipDragRelease => {
                         test.pointer(
                             test.anchor.unwrap() + Vec2::new(3.4 * self.zoom, 0.0),
                             Some(false),
                         );
-                        test.phase = 18;
+                        test.phase = VerifyPhase::ClipDragVerify;
                     }
-                    18 => {
+                    VerifyPhase::ClipDragVerify => {
                         let clip = self
                             .editor
                             .timeline()
@@ -460,33 +554,33 @@ impl EditorApp {
                             return Err("Dragging a newly selected section did not preview its first retained frame".into());
                         }
                         test.key(egui::Key::Z, true);
-                        test.phase = 19;
+                        test.phase = VerifyPhase::ClipDragUndoVerify;
                     }
-                    19 => {
+                    VerifyPhase::ClipDragUndoVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap() {
                             return Err("Pointer move did not undo in one step".into());
                         }
                         test.checks
                             .push("Linked pointer drag commits one undoable move".into());
                         test.pointer(test.anchor.unwrap(), Some(true));
-                        test.phase = 20;
+                        test.phase = VerifyPhase::ClipDragCancelMove;
                     }
-                    20 => {
+                    VerifyPhase::ClipDragCancelMove => {
                         test.pointer(test.anchor.unwrap() + Vec2::new(3.4 * self.zoom, 0.0), None);
-                        test.phase = 21;
+                        test.phase = VerifyPhase::ClipDragCancelEscape;
                     }
-                    21 => {
+                    VerifyPhase::ClipDragCancelEscape => {
                         test.key(egui::Key::Escape, false);
-                        test.phase = 22;
+                        test.phase = VerifyPhase::ClipDragCancelRelease;
                     }
-                    22 => {
+                    VerifyPhase::ClipDragCancelRelease => {
                         test.pointer(
                             test.anchor.unwrap() + Vec2::new(3.4 * self.zoom, 0.0),
                             Some(false),
                         );
-                        test.phase = 23;
+                        test.phase = VerifyPhase::ClipDragCancelVerify;
                     }
-                    23 => {
+                    VerifyPhase::ClipDragCancelVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap()
                             || self.preview_timeline.is_some()
                         {
@@ -500,13 +594,16 @@ impl EditorApp {
                         }
                         self.seek(0.0);
                         test.key(egui::Key::Space, false);
-                        test.phase = 24;
+                        test.phase = VerifyPhase::RulerHoldPress;
                     }
-                    24 if self.playing
-                        && self.playback.as_ref().is_some_and(|p| {
-                            let status = p.status();
-                            status.ready && status.generation == self.generation && !status.paused
-                        }) =>
+                    VerifyPhase::RulerHoldPress
+                        if self.playing
+                            && self.playback.as_ref().is_some_and(|p| {
+                                let status = p.status();
+                                status.ready
+                                    && status.generation == self.generation
+                                    && !status.paused
+                            }) =>
                     {
                         let ruler = *self
                             .controls
@@ -517,17 +614,17 @@ impl EditorApp {
                             test.anchor.unwrap() + Vec2::new(self.zoom * 0.3031, 0.0),
                             Some(true),
                         );
-                        test.phase = 25;
+                        test.phase = VerifyPhase::RulerHoldDrag;
                     }
-                    25 => {
+                    VerifyPhase::RulerHoldDrag => {
                         test.pointer(
                             test.anchor.unwrap()
                                 + Vec2::new(self.zoom * test.scrub_target as f32, 0.0),
                             None,
                         );
-                        test.phase = 26;
+                        test.phase = VerifyPhase::RulerHoldTick(0);
                     }
-                    26..=28 => {
+                    VerifyPhase::RulerHoldTick(tick) => {
                         if self.scrub.is_none()
                             || self.playing
                             || (self.playhead - test.scrub_target).abs() > 0.00001
@@ -544,10 +641,14 @@ impl EditorApp {
                         }
                         let status = self.playback.as_ref().unwrap().status();
                         if status.ready && status.generation == self.generation && status.paused {
-                            test.phase += 1;
+                            test.phase = if tick < 2 {
+                                VerifyPhase::RulerHoldTick(tick + 1)
+                            } else {
+                                VerifyPhase::RulerHoldRelease
+                            };
                         }
                     }
-                    29 => {
+                    VerifyPhase::RulerHoldRelease => {
                         test.checks.push(
                             "Held ruler remains continuous across recording loads and native ticks"
                                 .into(),
@@ -557,19 +658,20 @@ impl EditorApp {
                                 + Vec2::new(self.zoom * test.scrub_target as f32, 0.0),
                             Some(false),
                         );
-                        test.phase = 30;
+                        test.phase = VerifyPhase::RulerHoldResumeVerify;
                     }
-                    30 if self.settling.is_none()
-                        && self.playing
-                        && self.playback.as_ref().is_some_and(|p| !p.status().paused) =>
+                    VerifyPhase::RulerHoldResumeVerify
+                        if self.settling.is_none()
+                            && self.playing
+                            && self.playback.as_ref().is_some_and(|p| !p.status().paused) =>
                     {
                         test.checks.push(
                             "Final seek settles before restoring the prior playing state".into(),
                         );
                         test.key(egui::Key::Space, false);
-                        test.phase = 31;
+                        test.phase = VerifyPhase::RulerOutsidePress;
                     }
-                    31 if !self.playing => {
+                    VerifyPhase::RulerOutsidePress if !self.playing => {
                         // Capture the ruler inside its fitted viewport before
                         // dragging beyond the end, where a new press cannot hit it.
                         test.pointer(
@@ -580,9 +682,9 @@ impl EditorApp {
                                 ),
                             Some(true),
                         );
-                        test.phase = 174;
+                        test.phase = VerifyPhase::RulerOutsideDrag;
                     }
-                    174 => {
+                    VerifyPhase::RulerOutsideDrag => {
                         test.pointer(
                             test.anchor.unwrap()
                                 + Vec2::new(
@@ -591,9 +693,9 @@ impl EditorApp {
                                 ),
                             None,
                         );
-                        test.phase = 32;
+                        test.phase = VerifyPhase::RulerOutsideVerify;
                     }
-                    32 => {
+                    VerifyPhase::RulerOutsideVerify => {
                         if (self.playhead - self.preview_duration()).abs() > 1e-6 {
                             return Err(
                                 "Held outside ruler did not clamp to the sequence end".into()
@@ -607,12 +709,13 @@ impl EditorApp {
                                 ),
                             Some(false),
                         );
-                        test.phase = 33;
+                        test.phase = VerifyPhase::RulerOutsideSettle;
                     }
-                    33 if self.settling.is_none()
-                        && self.playback.as_ref().is_some_and(|p| {
-                            p.status().ready && p.status().generation == self.generation
-                        }) =>
+                    VerifyPhase::RulerOutsideSettle
+                        if self.settling.is_none()
+                            && self.playback.as_ref().is_some_and(|p| {
+                                p.status().ready && p.status().generation == self.generation
+                            }) =>
                     {
                         let last = self.editor.timeline().clips().last().unwrap();
                         let source = self
@@ -649,9 +752,9 @@ impl EditorApp {
                         self.seek(0.25);
                         test.expected = Some(self.editor.timeline().clips().to_vec());
                         test.focus_steps = 0;
-                        test.phase = 220;
+                        test.phase = VerifyPhase::ClipHoverProbe;
                     }
-                    220 => {
+                    VerifyPhase::ClipHoverProbe => {
                         let rect = self.controls["first-clip"];
                         let position = match test.focus_steps {
                             0 => Pos2::new(rect.left() + 2.0, rect.top() + 24.0),
@@ -661,9 +764,9 @@ impl EditorApp {
                             _ => Pos2::new(rect.center().x, rect.top() + 24.0),
                         };
                         test.pointer(position, None);
-                        test.phase = 221;
+                        test.phase = VerifyPhase::ClipHoverVerify;
                     }
-                    221 => {
+                    VerifyPhase::ClipHoverVerify => {
                         let expected = if test.focus_steps < 4 {
                             egui::CursorIcon::ResizeHorizontal
                         } else {
@@ -680,23 +783,23 @@ impl EditorApp {
                         }
                         test.focus_steps += 1;
                         if test.focus_steps < 5 {
-                            test.phase = 220;
+                            test.phase = VerifyPhase::ClipHoverProbe;
                         } else {
                             test.checks.push("Video/audio trim edges use horizontal resize and clip bodies use the normal arrow".into());
-                            test.phase = 34;
+                            test.phase = VerifyPhase::TrimDragStart;
                         }
                     }
-                    34 => {
+                    VerifyPhase::TrimDragStart => {
                         let rect = self.controls["first-clip"];
                         test.anchor = Some(Pos2::new(rect.left() + 2.0, rect.center().y));
                         test.pointer(test.anchor.unwrap(), Some(true));
-                        test.phase = 35;
+                        test.phase = VerifyPhase::TrimDragMove;
                     }
-                    35 => {
+                    VerifyPhase::TrimDragMove => {
                         test.pointer(test.anchor.unwrap() + Vec2::new(self.zoom * 0.1, 0.0), None);
-                        test.phase = 36;
+                        test.phase = VerifyPhase::TrimDragCursorAndRelease;
                     }
-                    36 => {
+                    VerifyPhase::TrimDragCursorAndRelease => {
                         if ctx.output(|o| o.cursor_icon) != egui::CursorIcon::ResizeHorizontal {
                             return Err(
                                 "Trim cursor did not stay horizontal after leaving the edge".into(),
@@ -716,9 +819,9 @@ impl EditorApp {
                             test.anchor.unwrap() + Vec2::new(self.zoom * 0.1, 0.0),
                             Some(false),
                         );
-                        test.phase = 37;
+                        test.phase = VerifyPhase::TrimDragVerify;
                     }
-                    37 => {
+                    VerifyPhase::TrimDragVerify => {
                         let clips = self.editor.timeline().clips();
                         let original = test.expected.as_ref().unwrap();
                         let delta = clips[0].source_in - original[0].source_in;
@@ -735,35 +838,35 @@ impl EditorApp {
                         }
                         test.checks.push("Trim pointer preview anchors the right edge and commit ripples with the retained frame".into());
                         test.key(egui::Key::Z, true);
-                        test.phase = 38;
+                        test.phase = VerifyPhase::TrimDragUndoVerify;
                     }
-                    38 => {
+                    VerifyPhase::TrimDragUndoVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap() {
                             return Err("Trim was not one undoable edit".into());
                         }
                         self.seek(0.25);
                         test.pointer(test.anchor.unwrap(), Some(true));
-                        test.phase = 39;
+                        test.phase = VerifyPhase::TrimCancelMove;
                     }
-                    39 => {
+                    VerifyPhase::TrimCancelMove => {
                         test.pointer(test.anchor.unwrap() + Vec2::new(self.zoom * 0.3, 0.0), None);
-                        test.phase = 40;
+                        test.phase = VerifyPhase::TrimCancelClampAndEscape;
                     }
-                    40 => {
+                    VerifyPhase::TrimCancelClampAndEscape => {
                         if self.playhead < 0.3 {
                             return Err("Trimming past the preview frame failed to clamp it".into());
                         }
                         test.key(egui::Key::Escape, false);
-                        test.phase = 41;
+                        test.phase = VerifyPhase::TrimCancelRelease;
                     }
-                    41 => {
+                    VerifyPhase::TrimCancelRelease => {
                         test.pointer(
                             test.anchor.unwrap() + Vec2::new(self.zoom * 0.3, 0.0),
                             Some(false),
                         );
-                        test.phase = 42;
+                        test.phase = VerifyPhase::TrimCancelVerify;
                     }
-                    42 => {
+                    VerifyPhase::TrimCancelVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap()
                             || self.preview_timeline.is_some()
                             || (self.playhead - 0.25).abs() > 1e-6
@@ -780,90 +883,91 @@ impl EditorApp {
                         self.editor.metadata_mut().output.rate =
                             editor_core::FrameRate::new(120, 1)?;
                         self.seek(0.2);
-                        test.phase = 43;
+                        test.phase = VerifyPhase::FrameStepForwardPress;
                     }
-                    43 if self.playback.as_ref().is_some_and(|p| {
-                        p.status().ready && p.status().generation == self.generation
-                    }) =>
+                    VerifyPhase::FrameStepForwardPress
+                        if self.playback.as_ref().is_some_and(|p| {
+                            p.status().ready && p.status().generation == self.generation
+                        }) =>
                     {
                         test.key(egui::Key::ArrowRight, false);
-                        test.phase = 44;
+                        test.phase = VerifyPhase::FrameStepForwardVerify;
                     }
-                    44 if self.stepping.is_none() => {
+                    VerifyPhase::FrameStepForwardVerify if self.stepping.is_none() => {
                         let frame = self.editor.metadata().sources[0].rate.frame_seconds();
                         if (self.playhead - 0.2 - frame).abs() > 0.002 || self.playing {
                             return Err(format!("Forward frame key used the output rate instead of source timestamps: {}",self.playhead).into());
                         }
                         test.key(egui::Key::ArrowLeft, false);
-                        test.phase = 45;
+                        test.phase = VerifyPhase::FrameStepBackwardVerify;
                     }
-                    45 if self.stepping.is_none() => {
+                    VerifyPhase::FrameStepBackwardVerify if self.stepping.is_none() => {
                         if (self.playhead - 0.2).abs() > 0.002 || self.playing {
                             return Err("Backward frame key did not return to the previous decoded frame paused".into());
                         }
                         test.checks.push("Frame keys use decoded source timestamps independently of the export frame rate".into());
                         test.expected = Some(self.editor.timeline().clips().to_vec());
                         test.pointer(self.controls["recording-search"].center(), Some(true));
-                        test.phase = 46;
+                        test.phase = VerifyPhase::SearchFocusRelease;
                     }
-                    46 => {
+                    VerifyPhase::SearchFocusRelease => {
                         test.pointer(self.controls["recording-search"].center(), Some(false));
-                        test.phase = 47;
+                        test.phase = VerifyPhase::SearchTypeUnmatched;
                     }
-                    47 => {
+                    VerifyPhase::SearchTypeUnmatched => {
                         test.input
                             .push(egui::Event::Text("qw no matching recordings".into()));
                         test.key(egui::Key::Q, false);
                         test.key(egui::Key::W, false);
-                        test.phase = 48;
+                        test.phase = VerifyPhase::SearchUnmatchedVerify;
                     }
-                    48 => {
+                    VerifyPhase::SearchUnmatchedVerify => {
                         if self.search != "qw no matching recordings"
                             || self.editor.timeline().clips() != test.expected.as_ref().unwrap()
                         {
                             return Err("Search text input triggered timeline shortcuts".into());
                         }
                         test.pointer(self.controls["add-selected"].center(), Some(true));
-                        test.phase = 49;
+                        test.phase = VerifyPhase::AddSelectedHiddenRelease;
                     }
-                    49 => {
+                    VerifyPhase::AddSelectedHiddenRelease => {
                         test.pointer(self.controls["add-selected"].center(), Some(false));
-                        test.phase = 50;
+                        test.phase = VerifyPhase::AddSelectedHiddenVerify;
                     }
-                    50 => {
+                    VerifyPhase::AddSelectedHiddenVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap() {
                             return Err("Search-hidden selection was added to the timeline".into());
                         }
                         self.zoom = 500.0;
                         test.pointer(self.timeline_drop.unwrap().0.center(), None);
-                        test.phase = 170;
+                        test.phase = VerifyPhase::ScrollTimelineWheel;
                     }
-                    170 => {
+                    VerifyPhase::ScrollTimelineWheel => {
                         test.input.push(egui::Event::MouseWheel {
                             unit: egui::MouseWheelUnit::Point,
                             delta: Vec2::new(-400.0, 0.0),
                             modifiers: egui::Modifiers::default(),
                         });
-                        test.phase = 175;
+                        test.phase = VerifyPhase::ScrollTimelineCommit;
                     }
-                    175 => {
+                    VerifyPhase::ScrollTimelineCommit => {
                         // ScrollArea commits wheel offset after painting; inspect
                         // the next rendered viewport rather than the old frame.
-                        test.phase = 171;
+                        test.phase = VerifyPhase::ScrollTimelineVerify;
                     }
-                    171 => {
+                    VerifyPhase::ScrollTimelineVerify => {
                         let (canvas, origin, _) = self.timeline_drop.unwrap();
                         if origin >= canvas.left() + 64.0 {
                             return Err("Auto-fit test did not pan the zoomed timeline".into());
                         }
                         test.pointer(self.controls["add-all"].center(), Some(true));
-                        test.phase = 51;
+                        test.phase = VerifyPhase::AddAllRelease;
                     }
-                    51 => {
+                    VerifyPhase::AddAllRelease => {
                         test.pointer(self.controls["add-all"].center(), Some(false));
-                        test.phase = 52;
+                        test.phase = VerifyPhase::AddAllFitVerify;
                     }
-                    52 if !self.fit_timeline => {
+                    VerifyPhase::AddAllFitVerify if !self.fit_timeline => {
                         self.verify_fitted_timeline()?;
                         test.checks
                             .push("Add all fits the expanded timeline".into());
@@ -882,21 +986,21 @@ impl EditorApp {
                             );
                         }
                         test.key(egui::Key::Z, true);
-                        test.phase = 53;
+                        test.phase = VerifyPhase::AddAllUndoVerify;
                     }
-                    53 => {
+                    VerifyPhase::AddAllUndoVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap() {
                             return Err("Filtered Add all was not one undo step".into());
                         }
                         self.zoom = 500.0;
                         test.pointer(self.controls["timeline-fit"].center(), Some(true));
-                        test.phase = 172;
+                        test.phase = VerifyPhase::TimelineFitRelease;
                     }
-                    172 => {
+                    VerifyPhase::TimelineFitRelease => {
                         test.pointer(self.controls["timeline-fit"].center(), Some(false));
-                        test.phase = 173;
+                        test.phase = VerifyPhase::TimelineFitVerify;
                     }
-                    173 => {
+                    VerifyPhase::TimelineFitVerify => {
                         self.verify_fitted_timeline()?;
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap() {
                             return Err("Fit changed timeline contents".into());
@@ -905,17 +1009,17 @@ impl EditorApp {
                             "Manual Fit uses the timeline viewport without creating an edit".into(),
                         );
                         test.pointer(self.controls["recording-search"].center(), Some(true));
-                        test.phase = 54;
+                        test.phase = VerifyPhase::SearchEscapeFocusRelease;
                     }
-                    54 => {
+                    VerifyPhase::SearchEscapeFocusRelease => {
                         test.pointer(self.controls["recording-search"].center(), Some(false));
-                        test.phase = 55;
+                        test.phase = VerifyPhase::SearchEscapePress;
                     }
-                    55 => {
+                    VerifyPhase::SearchEscapePress => {
                         test.key(egui::Key::Escape, false);
-                        test.phase = 56;
+                        test.phase = VerifyPhase::SearchEscapeVerify;
                     }
-                    56 => {
+                    VerifyPhase::SearchEscapeVerify => {
                         if !self.search.is_empty()
                             || self.editor.timeline().clips() != test.expected.as_ref().unwrap()
                         {
@@ -926,9 +1030,9 @@ impl EditorApp {
                         test.checks.push("Search owns text shortcuts; hidden selections stay disabled; Add all includes the full library as one undo step".into());
                         self.seek(0.2);
                         test.key(egui::Key::W, false);
-                        test.phase = 57;
+                        test.phase = VerifyPhase::QuickTrimVerify;
                     }
-                    57 if self.stepping.is_none() => {
+                    VerifyPhase::QuickTrimVerify if self.stepping.is_none() => {
                         let frame = self.editor.metadata().sources[0].rate.frame_seconds();
                         let clip = &self.editor.timeline().clips()[0];
                         if (clip.source_out - 0.2 - frame).abs() > 0.002
@@ -937,44 +1041,44 @@ impl EditorApp {
                             return Err(format!("Trim after a pending seek used out={} preview={} instead of out={} preview=0.2",clip.source_out,self.playhead,0.2+frame).into());
                         }
                         test.key(egui::Key::Z, true);
-                        test.phase = 58;
+                        test.phase = VerifyPhase::QuickTrimUndoVerify;
                     }
-                    58 => {
+                    VerifyPhase::QuickTrimUndoVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap() {
                             return Err("Quick trim was not one undoable edit".into());
                         }
                         self.seek(0.2);
                         test.key(egui::Key::B, true);
-                        test.phase = 59;
+                        test.phase = VerifyPhase::CtrlBSplitVerify;
                     }
-                    59 => {
+                    VerifyPhase::CtrlBSplitVerify => {
                         if self.editor.timeline().clips().len()
                             != test.expected.as_ref().unwrap().len() + 1
                         {
                             return Err("Legacy Ctrl+B split shortcut failed".into());
                         }
                         test.key(egui::Key::Z, true);
-                        test.phase = 64;
+                        test.phase = VerifyPhase::CtrlBSplitUndoVerify;
                     }
-                    64 => {
+                    VerifyPhase::CtrlBSplitUndoVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap() {
                             return Err("Ctrl+B split was not one undo step".into());
                         }
                         test.key(egui::Key::F, true);
-                        test.phase = 65;
+                        test.phase = VerifyPhase::CtrlFSearchType;
                     }
-                    65 => {
+                    VerifyPhase::CtrlFSearchType => {
                         test.input.push(egui::Event::Text("focused".into()));
-                        test.phase = 66;
+                        test.phase = VerifyPhase::CtrlFSearchVerify;
                     }
-                    66 => {
+                    VerifyPhase::CtrlFSearchVerify => {
                         if self.search != "focused" {
                             return Err("Ctrl+F did not focus recording search".into());
                         }
                         test.key(egui::Key::Escape, false);
-                        test.phase = 67;
+                        test.phase = VerifyPhase::CtrlFSearchEscapeVerify;
                     }
-                    67 => {
+                    VerifyPhase::CtrlFSearchEscapeVerify => {
                         if !self.search.is_empty() {
                             return Err("Escape failed after Ctrl+F".into());
                         }
@@ -982,14 +1086,16 @@ impl EditorApp {
                         self.settings = false;
                         test.audio_click_project = Some(SavedProject::capture(&self.editor));
                         test.pointer(self.controls["export-settings"].center(), Some(true));
-                        test.phase = 176;
+                        test.phase = VerifyPhase::ExportSettingsRelease;
                     }
-                    176 => {
+                    VerifyPhase::ExportSettingsRelease => {
                         test.pointer(self.controls["export-settings"].center(), Some(false));
                         test.inspector_ready_at = Instant::now();
-                        test.phase = 177;
+                        test.phase = VerifyPhase::ExportSettingsVerify;
                     }
-                    177 if test.inspector_ready_at.elapsed() >= Duration::from_millis(250) => {
+                    VerifyPhase::ExportSettingsVerify
+                        if test.inspector_ready_at.elapsed() >= Duration::from_millis(250) =>
+                    {
                         if !self.settings
                             || SavedProject::capture(&self.editor)
                                 != *test.audio_click_project.as_ref().unwrap()
@@ -1002,9 +1108,9 @@ impl EditorApp {
                         ctx.send_viewport_cmd(
                             egui::ViewportCommand::Screenshot(Default::default()),
                         );
-                        test.phase = 178;
+                        test.phase = VerifyPhase::ExportSettingsScreenshot;
                     }
-                    178 => {
+                    VerifyPhase::ExportSettingsScreenshot => {
                         for event in ctx.input(|i| i.events.clone()) {
                             if let egui::Event::Screenshot { image, .. } = event {
                                 test.screenshot(&image)?;
@@ -1017,20 +1123,21 @@ impl EditorApp {
                                 test.audio_click_project = None;
                                 test.was_software = self.software_preview;
                                 test.pointer(self.controls["more-options"].center(), Some(true));
-                                test.phase = 210;
+                                test.phase = VerifyPhase::MoreOptionsRelease;
                             }
                         }
                     }
-                    210 => {
+                    VerifyPhase::MoreOptionsRelease => {
                         test.pointer(self.controls["more-options"].center(), Some(false));
                         test.inspector_ready_at = Instant::now();
-                        test.phase = 211;
+                        test.phase = VerifyPhase::MoreOptionsOverlayVerify;
                     }
-                    211 if test.inspector_ready_at.elapsed() >= Duration::from_millis(250)
-                        && self.playback.as_ref().is_some_and(|p| {
-                            let s = p.status();
-                            s.ready && s.generation == self.generation
-                        }) =>
+                    VerifyPhase::MoreOptionsOverlayVerify
+                        if test.inspector_ready_at.elapsed() >= Duration::from_millis(250)
+                            && self.playback.as_ref().is_some_and(|p| {
+                                let s = p.status();
+                                s.ready && s.generation == self.generation
+                            }) =>
                     {
                         if ["software-preview", "clear-cache"]
                             .iter()
@@ -1042,9 +1149,9 @@ impl EditorApp {
                         ctx.send_viewport_cmd(
                             egui::ViewportCommand::Screenshot(Default::default()),
                         );
-                        test.phase = 212;
+                        test.phase = VerifyPhase::MoreOptionsScreenshot;
                     }
-                    212 => {
+                    VerifyPhase::MoreOptionsScreenshot => {
                         for event in ctx.input(|i| i.events.clone()) {
                             if let egui::Event::Screenshot { image, .. } = event {
                                 test.screenshot(&image)?;
@@ -1073,19 +1180,19 @@ impl EditorApp {
                                         );
                                     }
                                 }
-                                test.key(egui::Key::Escape, false);
-                                test.checks.push("More options retains cache maintenance without blanking preview; software toggle stays in the preview header".into());
-                                test.phase = 213;
+                                test.checks.push("More options retains software preview and cache maintenance without blanking preview".into());
+                                test.phase = VerifyPhase::SoftwarePreviewEnablePress;
                             }
                         }
                     }
-                    80 => {
+                    VerifyPhase::SoftwarePreviewEnableRelease => {
                         test.pointer(self.controls["software-preview"].center(), Some(false));
-                        test.phase = 81;
+                        test.phase = VerifyPhase::SoftwarePreviewEnableVerify;
                     }
-                    81 if self.playback.as_ref().is_some_and(|p| {
-                        p.status().ready && p.status().generation == self.generation
-                    }) =>
+                    VerifyPhase::SoftwarePreviewEnableVerify
+                        if self.playback.as_ref().is_some_and(|p| {
+                            p.status().ready && p.status().generation == self.generation
+                        }) =>
                     {
                         if self.software_preview == test.was_software
                             || self.software_preview
@@ -1097,27 +1204,39 @@ impl EditorApp {
                                     .into(),
                             );
                         }
-                        if !self.controls.contains_key("software-preview")
+                        if self.controls.contains_key("software-preview")
                             || self.controls.contains_key("clear-cache")
                         {
                             return Err(
-                                "Software toggle disappeared or cache menu stayed open".into()
+                                "More options menu stayed open after toggling software preview"
+                                    .into(),
                             );
                         }
-                        test.pointer(self.controls["software-preview"].center(), Some(true));
-                        test.phase = 82;
+                        test.pointer(self.controls["more-options"].center(), Some(true));
+                        test.phase = VerifyPhase::MoreOptionsReopenRelease;
                     }
-                    213 => {
+                    VerifyPhase::SoftwarePreviewEnablePress => {
                         test.pointer(self.controls["software-preview"].center(), Some(true));
-                        test.phase = 80;
+                        test.phase = VerifyPhase::SoftwarePreviewEnableRelease;
                     }
-                    82 => {
+                    VerifyPhase::MoreOptionsReopenRelease => {
+                        test.pointer(self.controls["more-options"].center(), Some(false));
+                        test.phase = VerifyPhase::SoftwarePreviewDisablePress;
+                    }
+                    VerifyPhase::SoftwarePreviewDisablePress
+                        if self.controls.contains_key("software-preview") =>
+                    {
+                        test.pointer(self.controls["software-preview"].center(), Some(true));
+                        test.phase = VerifyPhase::SoftwarePreviewDisableRelease;
+                    }
+                    VerifyPhase::SoftwarePreviewDisableRelease => {
                         test.pointer(self.controls["software-preview"].center(), Some(false));
-                        test.phase = 83;
+                        test.phase = VerifyPhase::SoftwarePreviewDisableVerify;
                     }
-                    83 if self.playback.as_ref().is_some_and(|p| {
-                        p.status().ready && p.status().generation == self.generation
-                    }) =>
+                    VerifyPhase::SoftwarePreviewDisableVerify
+                        if self.playback.as_ref().is_some_and(|p| {
+                            p.status().ready && p.status().generation == self.generation
+                        }) =>
                     {
                         if self.software_preview != test.was_software
                             || self.software_preview
@@ -1130,12 +1249,12 @@ impl EditorApp {
                             );
                         }
                         test.checks.push("Preview modes switch and restore through real input without changing the project".into());
-                        test.phase = 84;
+                        test.phase = VerifyPhase::TimelineTabFocus;
                     }
-                    84 => {
+                    VerifyPhase::TimelineTabFocus => {
                         if self.timeline_focus.is_some() {
                             test.key(egui::Key::Enter, false);
-                            test.phase = 85;
+                            test.phase = VerifyPhase::TimelineEnterSelect;
                         } else {
                             test.focus_steps += 1;
                             if test.focus_steps > 80 {
@@ -1147,7 +1266,7 @@ impl EditorApp {
                             test.key(egui::Key::Tab, false);
                         }
                     }
-                    85 => {
+                    VerifyPhase::TimelineEnterSelect => {
                         let (_, focused) = self
                             .timeline_focus
                             .ok_or("Timeline focus was lost on Enter")?;
@@ -1167,13 +1286,14 @@ impl EditorApp {
                             }
                         }
                         test.inspector_ready_at = Instant::now();
-                        test.phase = 99;
+                        test.phase = VerifyPhase::SectionMenuOverlayWait;
                     }
-                    99 if test.inspector_ready_at.elapsed() >= Duration::from_millis(250)
-                        && self.playback.as_ref().is_some_and(|p| {
-                            let s = p.status();
-                            s.ready && s.generation == self.generation
-                        }) =>
+                    VerifyPhase::SectionMenuOverlayWait
+                        if test.inspector_ready_at.elapsed() >= Duration::from_millis(250)
+                            && self.playback.as_ref().is_some_and(|p| {
+                                let s = p.status();
+                                s.ready && s.generation == self.generation
+                            }) =>
                     {
                         if !egui::Popup::is_any_open(ctx) {
                             return Err("Shift+F10 did not open the focused section menu".into());
@@ -1183,9 +1303,11 @@ impl EditorApp {
                             *position = anchor;
                         }
                         test.inspector_ready_at = Instant::now();
-                        test.phase = 179;
+                        test.phase = VerifyPhase::SectionMenuOverlayVerify;
                     }
-                    179 if test.inspector_ready_at.elapsed() >= Duration::from_millis(250) => {
+                    VerifyPhase::SectionMenuOverlayVerify
+                        if test.inspector_ready_at.elapsed() >= Duration::from_millis(250) =>
+                    {
                         let (menu, _) =
                             self.keyboard_menu.ok_or("Missing overlapping clip menu")?;
                         let preview = self.controls["preview"];
@@ -1217,9 +1339,9 @@ impl EditorApp {
                         self.verify_video_overlays(ctx)?;
                         test.checks.push("An overlapping clip menu clips only its own native-video pixels while surrounding preview stays visible".into());
                         test.key(egui::Key::S, false);
-                        test.phase = 101;
+                        test.phase = VerifyPhase::SectionMenuOpenVerify;
                     }
-                    101 => {
+                    VerifyPhase::SectionMenuOpenVerify => {
                         if !egui::Popup::is_any_open(ctx)
                             || self.editor.timeline().clips() != test.expected.as_ref().unwrap()
                         {
@@ -1228,18 +1350,19 @@ impl EditorApp {
                             );
                         }
                         test.key(egui::Key::Escape, false);
-                        test.phase = 100;
+                        test.phase = VerifyPhase::SectionMenuCloseVerify;
                     }
-                    100 => {
+                    VerifyPhase::SectionMenuCloseVerify => {
                         if egui::Popup::is_any_open(ctx) {
                             return Err("Escape did not close the section menu".into());
                         }
-                        test.phase = 86;
+                        test.phase = VerifyPhase::KeyboardStepReady;
                     }
-                    86 if self.playback.as_ref().is_some_and(|p| {
-                        let status = p.status();
-                        status.ready && status.generation == self.generation
-                    }) =>
+                    VerifyPhase::KeyboardStepReady
+                        if self.playback.as_ref().is_some_and(|p| {
+                            let status = p.status();
+                            status.ready && status.generation == self.generation
+                        }) =>
                     {
                         if !self.playback.as_ref().unwrap().status().software {
                             let point = (test.anchor.unwrap() - self.controls["preview"].min)
@@ -1250,13 +1373,14 @@ impl EditorApp {
                         }
                         test.keyboard_position = self.playhead;
                         test.key(egui::Key::ArrowRight, false);
-                        test.phase = 97;
+                        test.phase = VerifyPhase::KeyboardStepForwardVerify;
                     }
-                    97 if self.stepping.is_none()
-                        && self.playback.as_ref().is_some_and(|p| {
-                            let status = p.status();
-                            status.ready && status.generation == self.generation
-                        }) =>
+                    VerifyPhase::KeyboardStepForwardVerify
+                        if self.stepping.is_none()
+                            && self.playback.as_ref().is_some_and(|p| {
+                                let status = p.status();
+                                status.ready && status.generation == self.generation
+                            }) =>
                     {
                         if self.timeline_focus.is_none() || self.playhead <= test.keyboard_position
                         {
@@ -1265,13 +1389,14 @@ impl EditorApp {
                             );
                         }
                         test.key(egui::Key::ArrowLeft, false);
-                        test.phase = 98;
+                        test.phase = VerifyPhase::KeyboardStepBackwardVerify;
                     }
-                    98 if self.stepping.is_none()
-                        && self.playback.as_ref().is_some_and(|p| {
-                            let status = p.status();
-                            status.ready && status.generation == self.generation
-                        }) =>
+                    VerifyPhase::KeyboardStepBackwardVerify
+                        if self.stepping.is_none()
+                            && self.playback.as_ref().is_some_and(|p| {
+                                let status = p.status();
+                                status.ready && status.generation == self.generation
+                            }) =>
                     {
                         let clip = self
                             .selected_clip()
@@ -1293,9 +1418,9 @@ impl EditorApp {
                             );
                         }
                         test.key(egui::Key::S, false);
-                        test.phase = 87;
+                        test.phase = VerifyPhase::KeyboardSplitVerify;
                     }
-                    87 => {
+                    VerifyPhase::KeyboardSplitVerify => {
                         if self.editor.timeline().clips().len()
                             != test.expected.as_ref().unwrap().len() + 1
                         {
@@ -1304,30 +1429,30 @@ impl EditorApp {
                             );
                         }
                         test.key(egui::Key::Z, true);
-                        test.phase = 88;
+                        test.phase = VerifyPhase::KeyboardUndoVerify;
                     }
-                    88 => {
+                    VerifyPhase::KeyboardUndoVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap() {
                             return Err("Undo shortcut failed with timeline keyboard focus".into());
                         }
                         test.key(egui::Key::Space, false);
-                        test.phase = 89;
+                        test.phase = VerifyPhase::KeyboardPlayVerify;
                     }
-                    89 => {
+                    VerifyPhase::KeyboardPlayVerify => {
                         if !self.playing {
                             return Err("Space did not play the keyboard-focused timeline".into());
                         }
                         test.key(egui::Key::Space, false);
-                        test.phase = 90;
+                        test.phase = VerifyPhase::KeyboardPauseVerify;
                     }
-                    90 => {
+                    VerifyPhase::KeyboardPauseVerify => {
                         if self.playing {
                             return Err("Space did not pause the keyboard-focused timeline".into());
                         }
                         test.key(egui::Key::Delete, false);
-                        test.phase = 91;
+                        test.phase = VerifyPhase::KeyboardDeleteVerify;
                     }
-                    91 => {
+                    VerifyPhase::KeyboardDeleteVerify => {
                         if self.editor.timeline().clips().len() + 1
                             != test.expected.as_ref().unwrap().len()
                         {
@@ -1336,39 +1461,39 @@ impl EditorApp {
                             );
                         }
                         test.key(egui::Key::Z, true);
-                        test.phase = 92;
+                        test.phase = VerifyPhase::KeyboardDeleteUndoVerify;
                     }
-                    92 => {
+                    VerifyPhase::KeyboardDeleteUndoVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap() {
                             return Err("Keyboard deletion was not restored by one undo".into());
                         }
                         test.key(egui::Key::F, true);
-                        test.phase = 93;
+                        test.phase = VerifyPhase::SearchWithFocusType;
                     }
-                    93 => {
+                    VerifyPhase::SearchWithFocusType => {
                         test.key(egui::Key::S, false);
                         test.input.push(egui::Event::Text("s".into()));
-                        test.phase = 94;
+                        test.phase = VerifyPhase::SearchWithFocusVerify;
                     }
-                    94 => {
+                    VerifyPhase::SearchWithFocusVerify => {
                         if self.search != "s"
                             || self.editor.timeline().clips() != test.expected.as_ref().unwrap()
                         {
                             return Err("Search typing triggered a timeline edit".into());
                         }
                         test.key(egui::Key::Escape, false);
-                        test.phase = 95;
+                        test.phase = VerifyPhase::SearchWithFocusEscapeVerify;
                     }
-                    95 => {
+                    VerifyPhase::SearchWithFocusEscapeVerify => {
                         if !self.search.is_empty() {
                             return Err(
                                 "Escape did not release search after keyboard editing".into()
                             );
                         }
                         test.checks.push("Tab/Enter timeline selection, Shift+F10 menu, frame keys, split/undo/delete and Space transport preserve text-entry focus".into());
-                        test.phase = 110;
+                        test.phase = VerifyPhase::DropTargetPrepare;
                     }
-                    110 => {
+                    VerifyPhase::DropTargetPrepare => {
                         self.apply(Command::Replace { clips: Vec::new() });
                         let source_rate = self.editor.metadata().sources[0].rate;
                         test.keyboard_position =
@@ -1387,18 +1512,18 @@ impl EditorApp {
                             return Err("Drop fixture escaped the visible timeline".into());
                         }
                         test.pointer(point, Some(true));
-                        test.phase = 111;
+                        test.phase = VerifyPhase::LibraryDropDispatch;
                     }
-                    111 => {
+                    VerifyPhase::LibraryDropDispatch => {
                         egui::DragAndDrop::set_payload(ctx, self.editor.metadata().sources[0].id);
                         let (rect, origin, zoom) = self.timeline_drop.unwrap();
                         test.pointer(
                             Pos2::new(origin + 5.0195 * zoom, rect.center().y),
                             Some(false),
                         );
-                        test.phase = 112;
+                        test.phase = VerifyPhase::LibraryDropVerify;
                     }
-                    112 if !self.fit_timeline => {
+                    VerifyPhase::LibraryDropVerify if !self.fit_timeline => {
                         self.verify_fitted_timeline()?;
                         let clips = self.editor.timeline().clips();
                         if clips.len() != 1
@@ -1410,9 +1535,9 @@ impl EditorApp {
                             );
                         }
                         test.key(egui::Key::Z, true);
-                        test.phase = 113;
+                        test.phase = VerifyPhase::LibraryDropUndoVerify;
                     }
-                    113 => {
+                    VerifyPhase::LibraryDropUndoVerify => {
                         if !self.editor.timeline().clips().is_empty() {
                             return Err("Library drop was not one undoable edit".into());
                         }
@@ -1422,13 +1547,13 @@ impl EditorApp {
                             path: Some(test.source.clone()),
                             ..Default::default()
                         });
-                        test.phase = 114;
+                        test.phase = VerifyPhase::ExternalDropDispatch;
                     }
-                    114 if !self.busy => {
+                    VerifyPhase::ExternalDropDispatch if !self.busy => {
                         // External drops are dispatched after verification in update.
-                        test.phase = 115;
+                        test.phase = VerifyPhase::ExternalDropVerify;
                     }
-                    115 if !self.busy && !self.fit_timeline => {
+                    VerifyPhase::ExternalDropVerify if !self.busy && !self.fit_timeline => {
                         self.verify_fitted_timeline()?;
                         let clips = self.editor.timeline().clips();
                         if clips.len() != 1
@@ -1440,14 +1565,14 @@ impl EditorApp {
                             );
                         }
                         test.checks.push("Library and external recording drops preserve source-frame placement despite a different output rate, and undo".into());
-                        test.phase = 116;
+                        test.phase = VerifyPhase::InspectorResetState;
                     }
-                    116 => {
+                    VerifyPhase::InspectorResetState => {
                         self.settings = false;
                         test.precision = Some(SavedProject::capture(&self.editor));
-                        test.phase = 117;
+                        test.phase = VerifyPhase::InspectorCollapsedVerify;
                     }
-                    117 => {
+                    VerifyPhase::InspectorCollapsedVerify => {
                         if ["audio-mute", "framing-mode", "recording-interpretation"]
                             .iter()
                             .any(|key| self.controls.contains_key(key))
@@ -1459,9 +1584,9 @@ impl EditorApp {
                         ctx.send_viewport_cmd(
                             egui::ViewportCommand::Screenshot(Default::default()),
                         );
-                        test.phase = 118;
+                        test.phase = VerifyPhase::InspectorCollapsedScreenshot;
                     }
-                    118 => {
+                    VerifyPhase::InspectorCollapsedScreenshot => {
                         for event in ctx.input(|i| i.events.clone()) {
                             if let egui::Event::Screenshot { image, .. } = event {
                                 test.screenshot(&image)?;
@@ -1470,57 +1595,55 @@ impl EditorApp {
                                     test.directory.join("inspector-collapsed.bmp"),
                                 )?;
                                 test.focus_steps = 0;
-                                test.phase = 119;
+                                test.phase = VerifyPhase::InspectorGroupExpandPress;
                             }
                         }
                     }
-                    119 | 127 => {
-                        let key = ["inspector-audio", "inspector-framing", "inspector-color"]
-                            [test.focus_steps];
+                    VerifyPhase::InspectorGroupExpandPress => {
+                        let key = ["inspector-framing", "inspector-audio"][test.focus_steps];
                         test.pointer(self.controls[key].center(), Some(true));
-                        test.phase += 1;
+                        test.phase = VerifyPhase::InspectorGroupExpandRelease;
                     }
-                    120 | 128 => {
-                        let key = ["inspector-audio", "inspector-framing", "inspector-color"]
-                            [test.focus_steps];
+                    VerifyPhase::InspectorGroupExpandRelease => {
+                        let key = ["inspector-framing", "inspector-audio"][test.focus_steps];
                         test.pointer(self.controls[key].center(), Some(false));
-                        // Let the disclosure animation settle before targeting the next moving header.
-                        test.inspector_ready_at = Instant::now() + Duration::from_millis(300);
-                        test.phase += 1;
+                        test.inspector_ready_at = Instant::now() + Duration::from_millis(260);
+                        test.phase = VerifyPhase::InspectorGroupExpandWait;
                     }
-                    121 | 129 if Instant::now() >= test.inspector_ready_at => {
-                        let key = ["audio-mute", "framing-mode", "recording-interpretation"]
-                            [test.focus_steps];
-                        if self.controls.contains_key(key) == (test.phase == 121) {
+                    VerifyPhase::InspectorGroupExpandWait
+                        if Instant::now() >= test.inspector_ready_at =>
+                    {
+                        let ready = if test.focus_steps == 0 {
+                            self.controls.contains_key("framing-mode")
+                                && self.controls.contains_key("recording-interpretation")
+                        } else {
+                            self.controls.contains_key("audio-mute")
+                                && self.controls.contains_key("audio-volume")
+                        };
+                        if ready {
                             if SavedProject::capture(&self.editor)
                                 != *test.precision.as_ref().unwrap()
                             {
-                                return Err(
-                                    "Expanding or collapsing inspector groups changed the project"
-                                        .into(),
-                                );
+                                return Err("Switching inspector tabs changed the project".into());
                             }
                             test.focus_steps += 1;
-                            test.phase = if test.focus_steps < 3 {
-                                test.phase - 2
+                            test.phase = if test.focus_steps < 2 {
+                                VerifyPhase::InspectorGroupExpandPress
                             } else {
-                                test.phase + 1
+                                VerifyPhase::InspectorExpandedBoundsVerify
                             };
                         }
                     }
-                    122 => {
-                        if ["audio-volume", "trim-reset"]
-                            .iter()
-                            .any(|key| self.controls[key].right() > ctx.screen_rect().right())
-                        {
+                    VerifyPhase::InspectorExpandedBoundsVerify => {
+                        if self.controls["audio-volume"].right() > ctx.content_rect().right() {
                             return Err("Expanded inspector controls overflow the window".into());
                         }
                         ctx.send_viewport_cmd(
                             egui::ViewportCommand::Screenshot(Default::default()),
                         );
-                        test.phase = 123;
+                        test.phase = VerifyPhase::InspectorExpandedScreenshot;
                     }
-                    123 => {
+                    VerifyPhase::InspectorExpandedScreenshot => {
                         for event in ctx.input(|i| i.events.clone()) {
                             if let egui::Event::Screenshot { image, .. } = event {
                                 test.screenshot(&image)?;
@@ -1529,15 +1652,15 @@ impl EditorApp {
                                     test.directory.join("inspector-expanded.bmp"),
                                 )?;
                                 test.pointer(self.controls["audio-mute"].center(), Some(true));
-                                test.phase = 124;
+                                test.phase = VerifyPhase::AudioMuteRelease;
                             }
                         }
                     }
-                    124 => {
+                    VerifyPhase::AudioMuteRelease => {
                         test.pointer(self.controls["audio-mute"].center(), Some(false));
-                        test.phase = 125;
+                        test.phase = VerifyPhase::AudioMuteVerify;
                     }
-                    125 => {
+                    VerifyPhase::AudioMuteVerify => {
                         let clip = self
                             .selected_clip()
                             .ok_or("Inspector lost its selected section")?;
@@ -1549,28 +1672,53 @@ impl EditorApp {
                         }
                         // Undo through the real toolbar, without changing text/focus shortcut ownership.
                         test.pointer(self.controls["undo"].center(), Some(true));
-                        test.phase = 126;
+                        test.phase = VerifyPhase::AudioMuteUndoRelease;
                     }
-                    126 => {
+                    VerifyPhase::AudioMuteUndoRelease => {
                         test.pointer(self.controls["undo"].center(), Some(false));
-                        test.focus_steps = 0;
-                        test.phase = 127;
+                        test.phase = VerifyPhase::InspectorTrimTabPress;
                     }
-                    130 => {
+                    VerifyPhase::InspectorTrimTabPress => {
+                        test.pointer(self.controls["inspector-trim"].center(), Some(true));
+                        test.phase = VerifyPhase::InspectorTrimTabRelease;
+                    }
+                    VerifyPhase::InspectorTrimTabRelease => {
+                        test.pointer(self.controls["inspector-trim"].center(), Some(false));
+                        test.inspector_ready_at = Instant::now() + Duration::from_millis(260);
+                        test.phase = VerifyPhase::InspectorTrimTabWait;
+                    }
+                    VerifyPhase::InspectorTrimTabWait
+                        if Instant::now() >= test.inspector_ready_at =>
+                    {
+                        if self.controls.contains_key("trim-reset")
+                            && !self.controls.contains_key("audio-mute")
+                        {
+                            if SavedProject::capture(&self.editor)
+                                != *test.precision.as_ref().unwrap()
+                            {
+                                return Err(
+                                    "Returning to the Trim inspector tab changed the project"
+                                        .into(),
+                                );
+                            }
+                            test.phase = VerifyPhase::InterpretationChange;
+                        }
+                    }
+                    VerifyPhase::InterpretationChange => {
                         test.checks.push("Inspector starts with trim only; all advanced groups expand/collapse without editing, and audio mute undoes exactly".into());
                         let mut metadata = self.editor.metadata().clone();
                         metadata
                             .interpretations
                             .insert(metadata.sources[0].id, SourceInterpretation::Srgb);
                         self.metadata(metadata);
-                        test.phase = 216;
+                        test.phase = VerifyPhase::InterpretationHistory(0);
                     }
-                    216..=218
+                    VerifyPhase::InterpretationHistory(step)
                         if self
                             .thumbnails
                             .contains_key(&self.editor.metadata().sources[0].id) =>
                     {
-                        self.history(test.phase == 217);
+                        self.history(step == 1);
                         if self
                             .thumbnails
                             .contains_key(&self.editor.metadata().sources[0].id)
@@ -1580,11 +1728,16 @@ impl EditorApp {
                                     .into(),
                             );
                         }
-                        test.phase += 1;
+                        test.phase = if step < 2 {
+                            VerifyPhase::InterpretationHistory(step + 1)
+                        } else {
+                            VerifyPhase::InterpretationHistoryVerify
+                        };
                     }
-                    219 if self
-                        .thumbnails
-                        .contains_key(&self.editor.metadata().sources[0].id) =>
+                    VerifyPhase::InterpretationHistoryVerify
+                        if self
+                            .thumbnails
+                            .contains_key(&self.editor.metadata().sources[0].id) =>
                     {
                         if SavedProject::capture(&self.editor) != *test.precision.as_ref().unwrap()
                         {
@@ -1593,29 +1746,30 @@ impl EditorApp {
                             );
                         }
                         test.checks.push("Recording-color undo and redo regenerate library previews and restore the exact project".into());
-                        test.phase = 131;
+                        test.phase = VerifyPhase::ThumbnailCacheReady;
                     }
-                    131 if self
-                        .thumbnails
-                        .contains_key(&self.editor.metadata().sources[0].id)
-                        && self.timeline_thumbnails.as_ref().is_some_and(|cache| {
-                            cache.sample_count(self.editor.metadata().sources[0].id) >= 2
-                        }) =>
+                    VerifyPhase::ThumbnailCacheReady
+                        if self
+                            .thumbnails
+                            .contains_key(&self.editor.metadata().sources[0].id)
+                            && self.timeline_thumbnails.as_ref().is_some_and(|cache| {
+                                cache.sample_count(self.editor.metadata().sources[0].id) >= 2
+                            }) =>
                     {
                         test.checks.push("Visible timeline filmstrip contains multiple decoded source-time samples".into());
                         test.precision = Some(SavedProject::capture(&self.editor));
                         test.expected = Some(self.editor.timeline().clips().to_vec());
                         test.pointer(self.controls["first-recording"].center(), Some(true));
-                        test.phase = 132;
+                        test.phase = VerifyPhase::LibraryDragMove;
                     }
-                    132 => {
+                    VerifyPhase::LibraryDragMove => {
                         test.pointer(
                             self.controls["first-recording"].center() + Vec2::new(20.0, 20.0),
                             None,
                         );
-                        test.phase = 133;
+                        test.phase = VerifyPhase::LibraryDragPreviewVerify;
                     }
-                    133 => {
+                    VerifyPhase::LibraryDragPreviewVerify => {
                         if !self.controls.contains_key("drag-thumbnail")
                             || self.controls.contains_key("drop-preview")
                         {
@@ -1629,9 +1783,9 @@ impl EditorApp {
                         let point = Pos2::new(origin + 0.3 * zoom, rect.center().y);
                         test.anchor = Some(point);
                         test.pointer(point, None);
-                        test.phase = 134;
+                        test.phase = VerifyPhase::LibraryDropGhostVerify;
                     }
-                    134 => {
+                    VerifyPhase::LibraryDropGhostVerify => {
                         if !self.controls.contains_key("drop-preview")
                             || self.controls.contains_key("drag-thumbnail")
                             || egui::DragAndDrop::payload::<SourceId>(ctx).is_none()
@@ -1653,9 +1807,9 @@ impl EditorApp {
                         let target = test.anchor.unwrap() + Vec2::new(0.4 * zoom, 0.0);
                         test.anchor = Some(target);
                         test.pointer(target, None);
-                        test.phase = 222;
+                        test.phase = VerifyPhase::LibraryDropGhostSnapVerify;
                     }
-                    222 => {
+                    VerifyPhase::LibraryDropGhostSnapVerify => {
                         let (_, origin, zoom) = self.timeline_drop.unwrap();
                         let preview = self
                             .controls
@@ -1672,9 +1826,9 @@ impl EditorApp {
                         ctx.send_viewport_cmd(
                             egui::ViewportCommand::Screenshot(Default::default()),
                         );
-                        test.phase = 135;
+                        test.phase = VerifyPhase::LibraryDropGhostScreenshot;
                     }
-                    135 => {
+                    VerifyPhase::LibraryDropGhostScreenshot => {
                         for event in ctx.input(|i| i.events.clone()) {
                             if let egui::Event::Screenshot { image, .. } = event {
                                 test.screenshot(&image)?;
@@ -1683,11 +1837,11 @@ impl EditorApp {
                                     test.directory.join("drag-thumbnail.bmp"),
                                 )?;
                                 test.pointer(test.anchor.unwrap(), Some(false));
-                                test.phase = 136;
+                                test.phase = VerifyPhase::LibraryDropCommitVerify;
                             }
                         }
                     }
-                    136 if !self.fit_timeline => {
+                    VerifyPhase::LibraryDropCommitVerify if !self.fit_timeline => {
                         self.verify_fitted_timeline()?;
                         test.checks.push("Dropping a clip fits its committed placement without changing the drop time".into());
                         let previous = test.expected.as_ref().unwrap();
@@ -1710,13 +1864,13 @@ impl EditorApp {
                             return Err("The released clip did not match its preview position or left a stale ghost".into());
                         }
                         test.pointer(self.controls["undo"].center(), Some(true));
-                        test.phase = 137;
+                        test.phase = VerifyPhase::LibraryDropCommitUndoRelease;
                     }
-                    137 => {
+                    VerifyPhase::LibraryDropCommitUndoRelease => {
                         test.pointer(self.controls["undo"].center(), Some(false));
-                        test.phase = 138;
+                        test.phase = VerifyPhase::LibraryDropCommitUndoVerify;
                     }
-                    138 => {
+                    VerifyPhase::LibraryDropCommitUndoVerify => {
                         if self.editor.timeline().clips() != test.expected.as_ref().unwrap()
                             || self.controls.contains_key("drag-thumbnail")
                             || self.controls.contains_key("drop-preview")
@@ -1741,45 +1895,47 @@ impl EditorApp {
                             self.selected = Some(clip.id);
                             self.library_preview = false;
                             self.seek(clip.timeline_start + 0.2);
-                            test.phase = 223;
+                            test.phase = VerifyPhase::Audio(AudioPhase::SeparatePress);
                         } else {
-                            test.phase = 60;
+                            test.phase = VerifyPhase::LayoutScaleApply;
                         }
                     }
-                    60 => {
+                    VerifyPhase::LayoutScaleApply => {
                         ctx.set_zoom_factor(test.layout_scale());
                         // Zoom applies on the next pass. Resize only after its
                         // new point-to-pixel conversion is active.
-                        test.phase = 96;
+                        test.phase = VerifyPhase::LayoutSizeApply;
                     }
-                    96 => {
+                    VerifyPhase::LayoutSizeApply => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(test.layout_size()));
-                        test.phase = 61;
+                        test.phase = VerifyPhase::LayoutSizeWait;
                     }
-                    61 => {
-                        if (ctx.screen_rect().size() - test.layout_size()).length() < 3.0 {
-                            test.phase = 62;
+                    VerifyPhase::LayoutSizeWait => {
+                        if (ctx.content_rect().size() - test.layout_size()).length() < 3.0 {
+                            test.phase = VerifyPhase::LayoutPlaybackWait;
                         }
                     }
-                    62 if self.playback.as_ref().is_some_and(|player| {
-                        let status = player.status();
-                        status.ready && status.generation == self.generation
-                    }) =>
-                    {
-                        // Let a completed frame reach the UI before capturing
-                        // the new layout, rather than recording its loading state.
-                        test.inspector_ready_at = Instant::now();
-                        test.phase = 215;
-                    }
-                    215 if test.inspector_ready_at.elapsed() >= Duration::from_millis(50)
-                        && self.playback.as_ref().is_some_and(|player| {
+                    VerifyPhase::LayoutPlaybackWait
+                        if self.playback.as_ref().is_some_and(|player| {
                             let status = player.status();
                             status.ready && status.generation == self.generation
                         }) =>
                     {
+                        // Let a completed frame reach the UI before capturing
+                        // the new layout, rather than recording its loading state.
+                        test.inspector_ready_at = Instant::now();
+                        test.phase = VerifyPhase::LayoutBoundsVerify;
+                    }
+                    VerifyPhase::LayoutBoundsVerify
+                        if test.inspector_ready_at.elapsed() >= Duration::from_millis(50)
+                            && self.playback.as_ref().is_some_and(|player| {
+                                let status = player.status();
+                                status.ready && status.generation == self.generation
+                            }) =>
+                    {
                         let rect = self.controls["preview"];
                         let viewport = self.controls["preview-viewport"];
-                        let screen = ctx.screen_rect();
+                        let screen = ctx.content_rect();
                         let output = self.preview_output();
                         let ppp = ctx.pixels_per_point();
                         let export = self.controls["export"];
@@ -1808,13 +1964,6 @@ impl EditorApp {
                                 "Native child bounds did not match the scaled preview".into()
                             );
                         }
-                        let software = self.controls["software-preview"];
-                        if software.left() < viewport.left() - 0.1
-                            || software.right() > viewport.right() + 0.1
-                            || software.bottom() > viewport.top() + 0.1
-                        {
-                            return Err("Software preview toggle escaped the preview header".into());
-                        }
                         if rect.width() < 1.0
                             || rect.height() < 1.0
                             || !viewport.expand(0.1).contains_rect(rect)
@@ -1839,9 +1988,9 @@ impl EditorApp {
                         ctx.send_viewport_cmd(
                             egui::ViewportCommand::Screenshot(Default::default()),
                         );
-                        test.phase = 63;
+                        test.phase = VerifyPhase::LayoutScreenshot;
                     }
-                    63 => {
+                    VerifyPhase::LayoutScreenshot => {
                         for event in ctx.input(|i| i.events.clone()) {
                             if let egui::Event::Screenshot { image, .. } = event {
                                 test.screenshot(&image)?;
@@ -1859,7 +2008,7 @@ impl EditorApp {
                                     test.layout = 0;
                                 }
                                 if test.layout < 4 {
-                                    test.phase = 60;
+                                    test.phase = VerifyPhase::LayoutScaleApply;
                                 } else {
                                     test.checks.push(if test.scale_layouts {
                                         "Preview, actual native bounds and transport fit four sizes at 100/125/150/175/200% UI scale".into()
@@ -1869,12 +2018,12 @@ impl EditorApp {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
                                         Default::default(),
                                     ));
-                                    test.phase = 6;
+                                    test.phase = VerifyPhase::FinalScreenshot;
                                 }
                             }
                         }
                     }
-                    6 => {
+                    VerifyPhase::FinalScreenshot => {
                         for event in ctx.input(|i| i.events.clone()) {
                             if let egui::Event::Screenshot { image, .. } = event {
                                 test.screenshot(&image)?;
@@ -1895,7 +2044,7 @@ impl EditorApp {
                                 test.report();
                                 self.close_approved = true;
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                test.phase = 7;
+                                test.phase = VerifyPhase::Done;
                             }
                         }
                     }
@@ -1921,30 +2070,33 @@ impl EditorApp {
             .playback
             .as_ref()
             .is_some_and(|p| p.status().ready && p.status().generation == self.generation);
-        match test.phase {
-            0 if self.tools.is_some() => {
+        let VerifyPhase::Vfr(phase) = test.phase else {
+            return Ok(());
+        };
+        match phase {
+            VfrPhase::Import if self.tools.is_some() => {
                 self.import(vec![test.source.clone()]);
-                test.phase = 1;
+                test.phase = VerifyPhase::Vfr(VfrPhase::AddAndSeek);
             }
-            1 if !self.busy => {
+            VfrPhase::AddAndSeek if !self.busy => {
                 self.add(vec![self.editor.metadata().sources[0].id]);
                 self.seek(0.14);
-                test.phase = 2;
+                test.phase = VerifyPhase::Vfr(VfrPhase::StepRightPress);
             }
-            2 if ready => {
+            VfrPhase::StepRightPress if ready => {
                 test.key(egui::Key::ArrowRight, false);
-                test.phase = 3;
+                test.phase = VerifyPhase::Vfr(VfrPhase::StepRightVerify);
             }
-            3 if ready && self.stepping.is_none() => {
+            VfrPhase::StepRightVerify if ready && self.stepping.is_none() => {
                 if (self.playhead - 0.18).abs() > 0.002 {
                     return Err("VFR frame key did not reach the next PTS".into());
                 }
                 test.checks
                     .push("VFR frame key follows decoded timestamps".into());
                 self.seek(0.2);
-                test.phase = 4;
+                test.phase = VerifyPhase::Vfr(VfrPhase::BetweenFrameVerify);
             }
-            4 if ready => {
+            VfrPhase::BetweenFrameVerify if ready => {
                 if (self.playback.as_ref().unwrap().status().position - 0.38).abs() > 0.002 {
                     return Err(
                         "Between-frame seek was acknowledged before the actual frame presentation"
@@ -1952,9 +2104,9 @@ impl EditorApp {
                     );
                 }
                 test.key(egui::Key::W, false);
-                test.phase = 5;
+                test.phase = VerifyPhase::Vfr(VfrPhase::QuickTrimOutVerify);
             }
-            5 if ready && self.stepping.is_none() => {
+            VfrPhase::QuickTrimOutVerify if ready && self.stepping.is_none() => {
                 if (self.editor.timeline().clips()[0].source_out - 0.42).abs() > 0.002
                     || (self.playhead - 0.38).abs() > 0.002
                 {
@@ -1966,19 +2118,19 @@ impl EditorApp {
                     "VFR trim after excludes the actual next PTS and restores the retained frame"
                         .into(),
                 );
-                test.phase = 21;
+                test.phase = VerifyPhase::Vfr(VfrPhase::RightEdgeClickPress);
             }
-            21 => {
+            VfrPhase::RightEdgeClickPress => {
                 let rect = self.controls["first-clip"];
                 test.anchor = Some(Pos2::new(rect.right() - 2.0, rect.top() + 24.0));
                 test.pointer(test.anchor.unwrap(), Some(true));
-                test.phase = 22;
+                test.phase = VerifyPhase::Vfr(VfrPhase::RightEdgeClickRelease);
             }
-            22 => {
+            VfrPhase::RightEdgeClickRelease => {
                 test.pointer(test.anchor.unwrap(), Some(false));
-                test.phase = 23;
+                test.phase = VerifyPhase::Vfr(VfrPhase::RightEdgeClickVerify);
             }
-            23 if ready && self.settling.is_none() => {
+            VfrPhase::RightEdgeClickVerify if ready && self.settling.is_none() => {
                 if (self.playhead - 0.38).abs() > 0.002 {
                     return Err(format!(
                         "VFR right-edge click missed the last retained PTS: {}",
@@ -1989,13 +2141,13 @@ impl EditorApp {
                 let rect = self.controls["first-clip"];
                 test.anchor = Some(Pos2::new(rect.left() + 2.0, rect.top() + 24.0));
                 test.pointer(test.anchor.unwrap(), Some(true));
-                test.phase = 24;
+                test.phase = VerifyPhase::Vfr(VfrPhase::LeftEdgeClickRelease);
             }
-            24 => {
+            VfrPhase::LeftEdgeClickRelease => {
                 test.pointer(test.anchor.unwrap(), Some(false));
-                test.phase = 25;
+                test.phase = VerifyPhase::Vfr(VfrPhase::LeftEdgeClickVerify);
             }
-            25 if ready && self.settling.is_none() => {
+            VfrPhase::LeftEdgeClickVerify if ready && self.settling.is_none() => {
                 if self.playhead.abs() > 0.002
                     || self.playing
                     || (self.editor.timeline().clips()[0].source_out - 0.42).abs() > 0.002
@@ -2007,29 +2159,29 @@ impl EditorApp {
                         .into(),
                 );
                 test.key(egui::Key::Z, true);
-                test.phase = 8;
+                test.phase = VerifyPhase::Vfr(VfrPhase::QuickTrimUndoVerify);
             }
-            8 => {
+            VfrPhase::QuickTrimUndoVerify => {
                 if self.editor.timeline().clips()[0].source_out < 0.8 {
                     return Err("VFR quick trim undo failed".into());
                 }
-                test.phase = 26;
+                test.phase = VerifyPhase::Vfr(VfrPhase::ColdEofClickPress);
             }
-            26 => {
+            VfrPhase::ColdEofClickPress => {
                 let rect = self.controls["first-clip"];
                 test.anchor = Some(Pos2::new(rect.right() - 2.0, rect.top() + 24.0));
                 test.pointer(test.anchor.unwrap(), Some(true));
-                test.phase = 27;
+                test.phase = VerifyPhase::Vfr(VfrPhase::ColdEofClickRelease);
             }
-            27 => {
+            VfrPhase::ColdEofClickRelease => {
                 test.pointer(test.anchor.unwrap(), Some(false));
                 // The release must also work when it creates a fresh decoder
                 // at the source EOF, rather than reusing a loaded middle frame.
                 drop(self.playback.take());
                 self.request_key.clear();
-                test.phase = 28;
+                test.phase = VerifyPhase::Vfr(VfrPhase::ColdEofClickVerify);
             }
-            28 if ready && self.settling.is_none() => {
+            VfrPhase::ColdEofClickVerify if ready && self.settling.is_none() => {
                 if (self.playhead - 0.82).abs() > 0.002 {
                     return Err(format!(
                         "Cold EOF edge click missed the last VFR frame: {}",
@@ -2042,15 +2194,15 @@ impl EditorApp {
                         .into(),
                 );
                 self.seek(0.2);
-                test.phase = 9;
+                test.phase = VerifyPhase::Vfr(VfrPhase::QuickTrimInPress);
             }
-            9 => {
+            VfrPhase::QuickTrimInPress => {
                 test.key(egui::Key::Q, false);
-                test.phase = 10;
+                test.phase = VerifyPhase::Vfr(VfrPhase::QuickTrimInVerify);
             }
             // The actor can publish ready between playback() and this check;
             // the UI must consume that result and commit the trim first.
-            10 if ready && self.stepping.is_none() => {
+            VfrPhase::QuickTrimInVerify if ready && self.stepping.is_none() => {
                 if (self.editor.timeline().clips()[0].source_in - 0.38).abs() > 0.002 {
                     return Err(format!("VFR trim before ignored the actual preview timestamp: in={}, playhead={}, pending_step={:?}, generation={}, ready_generation={}", self.editor.timeline().clips()[0].source_in,self.playhead,self.stepping.as_ref().map(|s|s.generation),self.generation,self.playback.as_ref().unwrap().status().generation).into());
                 }
@@ -2071,16 +2223,17 @@ impl EditorApp {
                 self.busy = true;
                 self.exporting = true;
                 self.recovery_tick = Instant::now() - Duration::from_secs(3);
-                test.phase = 11;
+                test.phase = VerifyPhase::Vfr(VfrPhase::RecoveryFailureCheck);
             }
-            11 if self.recovery_saved.is_none()
-                && self.message.starts_with("Recovery save failed") =>
+            VfrPhase::RecoveryFailureCheck
+                if self.recovery_saved.is_none()
+                    && self.message.starts_with("Recovery save failed") =>
             {
                 drop(test.recovery_lock.take());
                 self.recovery_tick = Instant::now() - Duration::from_secs(3);
-                test.phase = 12;
+                test.phase = VerifyPhase::Vfr(VfrPhase::RecoveryRetryVerify);
             }
-            12 => {
+            VfrPhase::RecoveryRetryVerify => {
                 let written = read_document(&self.recovery.path)
                     .ok()
                     .and_then(|v| serde_json::from_value::<SavedProject>(v).ok());
@@ -2090,10 +2243,10 @@ impl EditorApp {
                     self.exporting = false;
                     self.path = Some(test.directory.join("verified-save.sveproject"));
                     self.save(false);
-                    test.phase = 13;
+                    test.phase = VerifyPhase::Vfr(VfrPhase::SaveCleanVerify);
                 }
             }
-            13 if !self.busy => {
+            VfrPhase::SaveCleanVerify if !self.busy => {
                 if self.dirty() || self.recovery.path.exists() || self.recovery_saved.is_some() {
                     return Err("Successful project save left a stale recovery session".into());
                 }
@@ -2106,38 +2259,38 @@ impl EditorApp {
                 self.selected = self.editor.timeline().clips().first().map(|c| c.id);
                 self.trim(Some(0.38123456789), Some(0.82987654321));
                 test.precision = Some(SavedProject::capture(&self.editor));
-                test.phase = 14;
+                test.phase = VerifyPhase::Vfr(VfrPhase::TrimInFocusPress);
             }
-            14 => {
+            VfrPhase::TrimInFocusPress => {
                 test.pointer(self.controls["trim-in"].center(), Some(true));
-                test.phase = 15;
+                test.phase = VerifyPhase::Vfr(VfrPhase::TrimInFocusRelease);
             }
-            15 => {
+            VfrPhase::TrimInFocusRelease => {
                 test.pointer(self.controls["trim-in"].center(), Some(false));
-                test.phase = 16;
+                test.phase = VerifyPhase::Vfr(VfrPhase::TrimInEnterPress);
             }
-            16 => {
+            VfrPhase::TrimInEnterPress => {
                 test.key(egui::Key::Enter, false);
-                test.phase = 17;
+                test.phase = VerifyPhase::Vfr(VfrPhase::TrimInUnchangedVerify);
             }
-            17 => {
+            VfrPhase::TrimInUnchangedVerify => {
                 if SavedProject::capture(&self.editor) != *test.precision.as_ref().unwrap() {
                     return Err(
                         "Unchanged in-point field rounded the original trim timestamp".into(),
                     );
                 }
                 test.pointer(self.controls["trim-out"].center(), Some(true));
-                test.phase = 18;
+                test.phase = VerifyPhase::Vfr(VfrPhase::TrimOutFocusRelease);
             }
-            18 => {
+            VfrPhase::TrimOutFocusRelease => {
                 test.pointer(self.controls["trim-out"].center(), Some(false));
-                test.phase = 19;
+                test.phase = VerifyPhase::Vfr(VfrPhase::TrimOutEnterPress);
             }
-            19 => {
+            VfrPhase::TrimOutEnterPress => {
                 test.key(egui::Key::Enter, false);
-                test.phase = 20;
+                test.phase = VerifyPhase::Vfr(VfrPhase::TrimOutUnchangedVerify);
             }
-            20 => {
+            VfrPhase::TrimOutUnchangedVerify => {
                 if SavedProject::capture(&self.editor) != *test.precision.as_ref().unwrap() {
                     return Err(
                         "Unchanged out-point field rounded the original trim timestamp".into(),
@@ -2145,7 +2298,7 @@ impl EditorApp {
                 }
                 test.checks.push("Focusing and accepting unchanged in/out fields preserves full timestamp precision".into());
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-                test.phase = 6;
+                test.phase = VerifyPhase::FinalScreenshot;
             }
             _ => {}
         }

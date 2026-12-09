@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$AppPath)
+﻿param([Parameter(Mandatory)][string]$AppPath)
 $ErrorActionPreference='Stop'
 $editorLaunchRoot=Join-Path (Split-Path -Parent $PSScriptRoot) ('artifacts/rust-launch/'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $editorLaunchRoot -Force | Out-Null
@@ -10,18 +10,22 @@ $editorLaunchSourceHashes=@($editorLaunchSources | ForEach-Object { (Get-FileHas
 $editorLaunchProject=Join-Path $editorLaunchRoot '編集 project with spaces.SVEPROJECT'
 @{Version=1;Sources=$editorLaunchSources;Clips=@(@{Path=$editorLaunchSources[0];Start=0.123456;End=1.987654;TimelineStart=5.0})} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $editorLaunchProject -Encoding utf8
 $editorLaunchProjectHash=(Get-FileHash -LiteralPath $editorLaunchProject -Algorithm SHA256).Hash
+$editorLaunchPwd=[IO.Path]::GetFullPath($PWD.Path).TrimEnd('\','/')+[IO.Path]::DirectorySeparatorChar
 foreach($editorLaunchCase in @('project','recordings','relative-recordings')) {
     $editorLaunchReport=Join-Path $editorLaunchRoot $editorLaunchCase
-    $editorLaunchArguments=if($editorLaunchCase -eq 'project'){@($editorLaunchProject)}elseif($editorLaunchCase -eq 'relative-recordings'){@('--software-preview')+@($editorLaunchSources | ForEach-Object { [IO.Path]::GetRelativePath($PWD, $_) })}else{@('--software-preview')+$editorLaunchSources}
+    $editorLaunchArguments=if($editorLaunchCase -eq 'project'){@($editorLaunchProject)}elseif($editorLaunchCase -eq 'relative-recordings'){@('--software-preview')+@($editorLaunchSources | ForEach-Object { $p=[IO.Path]::GetFullPath($_); if($p.StartsWith($editorLaunchPwd,[StringComparison]::OrdinalIgnoreCase)){$p.Substring($editorLaunchPwd.Length)}else{$p} })}else{@('--software-preview')+$editorLaunchSources}
     $editorLaunchProcess=$null
+    $editorPreviousLaunchDir=$env:SVE_VERIFY_LAUNCH_DIRECTORY
     try {
-        $editorLaunchProcess=Start-Process -FilePath $AppPath -ArgumentList @($editorLaunchArguments | ForEach-Object { '"'+$_+'"' }) -WorkingDirectory $PWD -Environment @{SVE_VERIFY_LAUNCH_DIRECTORY=$editorLaunchReport} -WindowStyle Hidden -PassThru
+        $env:SVE_VERIFY_LAUNCH_DIRECTORY=$editorLaunchReport
+        $editorLaunchProcess=Start-Process -FilePath $AppPath -ArgumentList @($editorLaunchArguments | ForEach-Object { '"'+$_+'"' }) -WorkingDirectory $PWD -WindowStyle Hidden -PassThru
         if(!$editorLaunchProcess.WaitForExit(45000)){throw "Filename startup timed out: $editorLaunchCase"}
         if($editorLaunchProcess.ExitCode -ne 0){throw "Filename startup crashed: $editorLaunchCase"}
         $editorLaunchResult=Get-Content -LiteralPath (Join-Path $editorLaunchReport 'desktop.json') -Raw | ConvertFrom-Json
         if(!$editorLaunchResult.passed){throw "Filename startup failed: $($editorLaunchResult.failure)"}
         Write-Output "Filename startup passed: $editorLaunchCase"
     } finally {
+        if($null -eq $editorPreviousLaunchDir){Remove-Item Env:SVE_VERIFY_LAUNCH_DIRECTORY -ErrorAction SilentlyContinue}else{$env:SVE_VERIFY_LAUNCH_DIRECTORY=$editorPreviousLaunchDir}
         if($editorLaunchProcess -and !$editorLaunchProcess.HasExited){$editorLaunchProcess.Kill();$editorLaunchProcess.WaitForExit()}
     }
 }

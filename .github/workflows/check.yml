@@ -28,6 +28,33 @@ jobs:
           fetch-depth: 0 # Restore the exact v1.0.4 Git oracle for differential tests.
       - name: Check repository metadata
         run: ./Development/scripts/check-repository.ps1
+      - name: Restore pinned toolchain and native dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            Development/.tools/rustup
+            Development/.tools/cargo/bin
+            Development/.tools/llvm
+            Development/.tools/dotnet
+            Development/vendor
+          key: win-tools-v1-${{ hashFiles('Development/rust/rust-toolchain.toml', 'Development/scripts/rust-tools.json', 'Development/scripts/dependencies.json') }}
+      - name: Restore Cargo registry and compiled dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            Development/.tools/cargo/registry/index
+            Development/.tools/cargo/registry/cache
+            Development/.tools/cargo/git/db
+            Development/rust/target/debug/.fingerprint
+            Development/rust/target/debug/build
+            Development/rust/target/debug/deps
+            Development/rust/target/release/.fingerprint
+            Development/rust/target/release/build
+            Development/rust/target/release/deps
+            Development/rust/target/.rustc_info.json
+          key: win-cargo-v1-${{ hashFiles('Development/rust/rust-toolchain.toml') }}-${{ hashFiles('Development/rust/Cargo.lock') }}
+          restore-keys: |
+            win-cargo-v1-${{ hashFiles('Development/rust/rust-toolchain.toml') }}-
       - name: Set up verified dependencies
         env:
           GH_REPO: ${{ github.repository }}

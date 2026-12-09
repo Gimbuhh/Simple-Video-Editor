@@ -1,85 +1,172 @@
 # Changelog
 
-## 1.1.0 — 2026-11-03
+## 1.2.0 - 2026-12-06
+
+A feature and visual update introducing local Suggested highlight trimming, separate clip export, a one-button Stream Deck and Shadowplay workflow with multi-tab clips, and the obsidian Studio Craft workspace.
+
+### Overview
+
+- **Suggested highlight** — Local audio, video, on-screen text, and offline audio-classification analysis proposes one or more distinct highlight ranges directly on the timeline with draggable handles, quick switching, and one-click undoable trimming.
+- **Separate clip export** — Individual timeline clips export on their own, or multiple clips batch-export as separately named MP4 files in one go.
+- **Stream Deck & Shadowplay workflow** — One-button background capture catches newly saved replays without alt-tabbing out of gameplay, opens each clip in its own tab, and keeps saved shortcuts updated across future releases.
+- **Studio Craft workspace** — A redesigned obsidian interface pairs slim custom controls, a floating transport dock, and perceptual-dB waveforms with DirectComposition hardware rendering.
+
+### Suggested Highlight
+
+- **Multi-moment timeline detection** — Clicking **Suggest highlight** (or right-clicking a selected video section of at least 15 seconds) combines local audio analysis, full-clip RGB24 video activity, native Windows OCR for on-screen gameplay popups, and a bundled offline YAMNet audio classifier—with no uploads—to propose up to four distinct non-overlapping highlights.
+  - Warm amber overlays mark detected ranges on the clip alongside a subtle activity sparkline ribbon along the video strip, with rounded draggable start and end handles on the active range; clicking any secondary range switches focus to it, and highlight controls (`‹ 1/N ›`, **Preview**, **Accept**, **Keep all (N)**, **Skip**, and dismiss) sit cleanly in the timeline toolbar without overlapping the playhead.
+  - Individual suggestions dismiss on their own via **Skip**, the `#N ×` badge button, middle-click, or the clip/highlight right-click menu; dismissing suggestions or dragging handles supports `Ctrl+Z` / `Ctrl+Y` undo and redo without marking the project unsaved.
+  - Dragging either handle shows the manually adjusted region in cobalt blue and switches the action to **Apply**, keeping the original suggestion visible in amber for reference.
+  - Dual-track Shadowplay recordings treat a separate microphone track as vocal reaction without letting mic spikes mask game audio or fabricate quiet-game highlights, while steady-crosshair combat detection and overlay filtering catch tactical FPS kills and ignore spectator, placement, buy-phase, combat-report, and death-screen overlays.
+  - Boundaries automatically include clean pre-action buildup before opening shots so clips do not start mid-action or linger on post-match screens.
+  - Accepting or applying commits one undoable trim (`Ctrl+Z`) anchored in place so standalone clips start without a leading black gap, while **Keep all (N)** splits multiple detected moments into separate timeline clips in one undoable edit while preserving other sections, gaps, and independent audio items.
+  - Quiet, static, low-confidence, or short clips abstain cleanly instead of proposing a noisy cut, and results cache under the generated preview cache.
+
+### Separate Clip Export
+
+- **Single-clip export** — Right-clicking any timeline video clip and choosing **Export this clip…** saves just that clip starting at `0:00` (retaining its trims, framing, and overlapping independent audio) without modifying the timeline.
+- **Batch export** — When two or more clips are on the timeline, **Export clips…** opens a dialog with per-clip checkboxes, editable filenames, and a folder picker to export each clip as its own MP4 sequentially with combined progress and cancellation.
+
+### Stream Deck & Multi-Tab Workflow
+
+- **Guided Stream Deck setup** — **… → Stream Deck setup…** auto-detects your NVIDIA Shadowplay or Windows Videos capture folder, walks through creating a **Multi Action**, and saves a ready-to-use `.lnk` shortcut anywhere you choose (or copies the launch command), alongside an optional key icon (`docs/images/stream-deck-icon.png`).
+  - Saved `.lnk` shortcuts update automatically to point at newer versions whenever you launch an update.
+- **Quiet background launch** — Launching `Simple Video Editor.exe` with `--background` and `--watch-new-clip` waits for a finalized capture file in your capture folder or game subfolders, starts minimized and inactive on the taskbar, and defers preview, audio output, and thumbnail extraction until you switch to the window.
+  - `--add-to-timeline` with `--suggest-highlight` stages the suggested highlight overlay with the playhead parked at its opening frame (**Stage for review**, the default in **Stream Deck setup…**).
+  - `--apply-suggestion` (**Auto-trim highlight**) trims the clip automatically while keeping `Ctrl+Z` available to restore the full recording.
+  - `--watch-timeout <seconds>` exits silently when no new recording arrives within the timeout (45 seconds by default, configurable up to 300 seconds).
+- **Multi-tab quick clips** — Triggering quick-clip while Simple Video Editor is already running hands each new clip to the existing window in a separate tab instead of opening duplicate windows.
+  - **File → New tab** opens a blank tab manually, and the tab bar appears automatically once two or more tabs are open.
+
+### Workspace & Visuals
+
+- **Studio Craft design** — Default widgets give way to an obsidian palette, slim custom sliders, a floating transport bar, a shaded timeline ruler with clean time formatting, a sharper playhead cap, and updated cobalt-and-white app and Stream Deck icons.
+- **Library Explorer shortcut** — Right-clicking a clip in the Clips sidebar now offers **Show in Explorer** to select the source file in Windows File Explorer.
+- **Cleaner preview stage** — **Software preview** now lives at the top of the **…** menu, keeping the preview area unobstructed above SDR clips.
+- **Inline project rename** — Clicking the project title in the top bar renames the project inline.
+- **Perceptual-dB waveforms** — Timeline waveforms render on a perceptual decibel scale that reflects per-clip volume and mute state.
+- **Cursor-anchored timeline zoom & scroll** — `Ctrl+Scroll` zooms the timeline around the timestamp under the pointer, and scrolling the wheel over the timeline pans horizontally.
+- **Auto-dismissing status notices** — Routine confirmations (such as saved projects, exports, and cache cleanup) fade out automatically after a few seconds while errors, warnings, and active progress stay visible.
+- **Remembered window placement** — The editor opens centered on first launch and remembers your last window position, size, monitor, and maximized state across restarts.
+- **Clearer timeline delete menus** — Right-clicking a normal timeline clip now labels the delete action **Delete**, keeping **Delete video** and **Delete audio** for separated tracks.
+- **Fresh library thumbnails and waveforms** — Removing a clip from the project or undoing and redoing library changes clears its cached thumbnail and waveform so newly imported clips never show stale previews from a removed recording.
+
+### Performance & Compatibility
+
+- **DirectComposition hardware UI** — Direct3D 12 rendering uses Windows DirectComposition so the hardware-accelerated interface stays responsive and reduces conflicts with third-party game HUD overlays.
+- **In-place trim & smooth resize preview** — Same-source trim drags and accepted highlight trims update playback bounds in place without reloading the media stream, resizing the window keeps the current preview frame visible without flashing **Preparing preview…**, and seeking to the timeline endpoint settles reliably on the final frame.
+- **Lower UI and dialog overhead** — Library, inspector, and bounded waveform updates do less work per frame on longer recordings, and folder picking and shortcut creation use native Windows dialogs directly instead of launching background PowerShell processes.
+- **Highlight cache cleanup** — **Clear generated cache** now removes cached highlight analyses alongside thumbnails and waveforms while leaving recordings, projects, and recovery files untouched.
+- **1.1.0 project compatibility** — Project files remain compatible with 1.1.0 (schema 2 and schema 3).
+
+### Known Limitations
+
+- **Highlight detection scope** — Suggested highlight targets longer uncut gameplay replays with a distinct action or vocal peak; already-trimmed clips, continuously loud footage, or quiet screen recordings may abstain or need manual handle adjustment.
+- **Capture trigger** — Background `--watch-new-clip` monitors newly saved recordings in the chosen folder; triggering Shadowplay Instant Replay itself still uses your NVIDIA hotkey or Stream Deck Multi Action.
+
+## 1.1.0 - 2026-11-03
+
+A Rust rewrite with native HDR preview and export, independent audio editing, per-section framing controls, timeline filmstrips, and a smaller portable download.
 
 ### Breaking Changes
 
-- Newly saved projects use a format that 1.0.x cannot open. Keep original project files for rollback.
+- **New project format** — Projects saved in 1.1 use a format that 1.0.x cannot open. Keep your original project files and the 1.0.4 app available if you need to roll back.
 
-### Added
+### Highlights
 
-- Timeline filmstrips show sampled video frames, and dragged recordings preview their placement before dropping.
-- HDR recordings support native HDR preview, HDR10 export and SDR conversion that preserves contrast, color and shadow detail. Tiny bright cursors no longer dim the rest of the scene during conversion.
-- Audio can be separated from video and edited independently, with volume, mute, fades and track selection for each item. Matching items can be linked again without losing audio settings. Audio can continue past the video against a black background.
-- Individual sections support fit, fill, crop and rotation without changing the original recordings.
-- HEVC output joins H.264 and AV1.
+- **Native HDR & calibrated SDR** — HDR recordings support native HDR preview, HDR10 export, and SDR conversion that preserves contrast, color, and shadow detail.
+- **Independent audio editing** — Audio separates from video for independent trimming, placement, volume, mute, fades, and track selection, and links back when geometry matches.
+- **Timeline filmstrips & live drops** — Timeline clips display sampled video frames, and dragging a recording from the library previews its placement before dropping.
+- **Standalone Rust portable build** — Removing the bundled .NET runtime reduces the measured portable download by about 25% compared with 1.0.4.
 
-### Changed
+### Editing & Media
 
-- Adding or duplicating sections automatically fits the whole timeline; clip bodies keep the normal mouse pointer.
-- Preview uses hardware decoding where supported and updates continuously while scrubbing. Releasing the scrubber selects the exact frame, and timeline clicks preserve playback. Clip-edge clicks, frame stepping and quick trims follow actual frame boundaries, including variable-frame-rate footage.
-- A simpler graphite workspace includes clearer text, larger thumbnails, blue trim handles and a new scissors icon. Export stays at the top right, export settings are in the sidebar, and quick trims are available in clip menus.
-- Preview automatically retries the Windows audio output if it becomes unavailable.
-- The Rust implementation removes the bundled .NET runtime. The measured portable download is about 25% smaller than 1.0.4; memory use varies by workflow.
+- **Independent audio items** — Separated audio moves and trims independently without affecting video, supports per-item volume, mute, fades, and stream selection, and continues playing against a black background when extending past video.
+  - Matching separated audio and video items link back together without losing audio settings.
+- **Per-section framing & rotation** — Individual timeline sections support fit, fill, crop, and rotation without modifying original recordings.
+- **HEVC export** — HEVC (H.265) joins H.264 and AV1 export options.
+- **Scene-safe HDR-to-SDR conversion** — Tiny bright cursors and highlights no longer dim the rest of the scene during SDR conversion.
+- **Auto-fitting timeline** — Adding or duplicating sections fits the whole timeline automatically, and clip bodies keep the normal mouse pointer.
 
-## 1.0.4 — 2026-10-09
+### Preview & Workspace
 
-### Changed
+- **Responsive hardware preview** — Hardware decoding keeps supported recordings smooth in preview, updates frames continuously while scrubbing, and lands on the exact frame when released.
+  - Timeline clicks preserve active playback, and clip-edge clicks, frame stepping, and quick trims follow actual frame boundaries including variable-frame-rate captures.
+- **Automatic audio output recovery** — Preview reconnects automatically to your Windows audio output if the device becomes temporarily unavailable.
+- **Graphite workspace refresh** — A cleaner graphite interface brings clearer text, larger recording thumbnails, blue trim handles, a scissors icon, top-right **Export**, sidebar export settings, and quick trims inside clip menus.
 
-- Portable ZIP names include the app version. Local packaging verifies the new bundle before removing older generated ZIPs and checksums.
+## 1.0.4 - 2026-10-09
 
-### Fixed
+### Packaging
 
-- Recording and timeline scrubbers follow the pointer smoothly without jumping to older decoded frames. Release seeks the final frame and restores the previous play/pause state.
+- **Versioned portable archives** — Portable ZIP filenames include the app version, and verified local builds keep only the current package and checksum in `Releases`.
 
-## 1.0.3 — 2026-10-09
+### Fixes
 
-### Changed
+- **Smooth scrubber & ruler drags** — The white playhead tracks the pointer continuously when dragging the recording scrubber or timeline ruler—including backward drags and crossing clips or gaps—without jumping to older decoded frames.
+  - Releasing the pointer settles on the final frame and restores your previous play/pause state.
 
-- Timeline actions sit side by side, and compact recording rows leave more clips visible in small windows.
-- The wider Recordings panel scales with the window and has a draggable divider for longer filenames.
-- Preview frames fit the video's display aspect ratio, including portrait and rotated clips, without oversized black padding caused by window shape.
-- Local build shortcuts include the app version and work for alternate app output folders.
+## 1.0.3 - 2026-10-09
 
-### Fixed
+### Security
 
-- Project recording references are authorized before filesystem access. Network paths and unsupported linked locations are rejected; local symbolic links and junctions resolve to validated local targets.
-- Extreme project timestamps are rejected, and timeline ruler rendering and zoom remain bounded at very small display scales.
+- **Local-only recording authorization** — Project recording references are validated before filesystem access so projects cannot silently read network paths or remote link targets.
+  - Local symbolic links and junctions resolve to validated local targets; recordings in unsupported cloud or remote locations must be copied to a local folder.
 
-### Added
+### Library & Workspace
 
-- The Recordings section shows **Add all to timeline** alongside **Add to timeline** when the library contains multiple recordings. It appends all recordings in library order, including search-hidden recordings, as one undoable action.
+- **Add all to timeline** — When the library contains multiple recordings, **Add all to timeline** appears beside **Add to timeline** and appends every recording in library order (including search-hidden items) as one undoable action while preserving existing edits and gaps.
+- **Compact layout & resizable sidebar** — Timeline buttons share a single row, compact recording rows show more clips in small windows, and the wider Recordings sidebar scales with the window using a draggable, keyboard-accessible (`Left`/`Right` arrow) divider.
+- **Aspect-accurate preview** — Preview stays centered at the video's display aspect ratio across window resizes—including portrait, rotated, and non-square-pixel recordings—without stretching, cropping, or oversized padding.
+- **Versioned build shortcuts** — Local build shortcuts include the app version and work for alternate output folders.
 
-## 1.0.2 — 2026-10-09
+### Fixes
 
-### Changed
+- **Bounded timeline timestamps & ruler zoom** — Extreme project timestamps are rejected, ruler drawing uses scale-aware tick spacing with a fixed work limit, and long-timeline zoom no longer hits invalid clamp ranges.
 
-- Portable downloads show one clearly named executable and short instructions, with video tools in `bin` and guides and licenses in `docs`.
-- Moving an existing timeline clip shows the moving block without a floating thumbnail. Recordings dragged from the library retain their thumbnail preview.
+## 1.0.2 - 2026-10-09
 
-### Fixed
+### Packaging & Timeline
 
-- Moving or dragging the edges of a timeline clip preserves its preview frame and keeps the playhead aligned. Edge trims that remove the current frame clamp to the nearest retained frame. Ordinary clicks seek on release.
+- **Cleaner portable layout** — The extracted download opens from **Simple Video Editor.exe** at the top level with its runtime bundled inside, video tools in `bin`, and guides and licenses in `docs`.
+- **Focused timeline clip drags** — Moving an existing timeline clip moves the clip block directly without a floating thumbnail, while library drags retain their thumbnail preview.
 
-## 1.0.1 — 2026-10-09
+### Fixes
 
-### Fixed
+- **Stable playhead during drags and trims** — Moving a clip or dragging its edges keeps the playhead aligned with the viewed frame, clamping to the nearest retained frame if an edge trim removes it, and ordinary clicks seek on release.
 
-- The white playhead stays steady while freely dragging a clip instead of jumping between two positions.
-- Export cleanup retries briefly when Windows keeps a temporary file locked.
+### Known Limitations
 
-## 1.0.0 — 2026-10-09
+- **Supported media & tracks** — This release supports Windows x64, SDR video, one linked video/audio track, and the first audio stream; HDR, independent audio editing, effects, titles, and transitions are unsupported.
 
-### Added
+## 1.0.1 - 2026-10-09
 
-- The recording library imports and previews gameplay clips, with name search and drag-and-drop onto the timeline.
-- Linked video and audio tracks support free placement, automatic edge snapping, trimming, splitting, quick trims, duplication, and undo/redo. The audio track displays real waveforms.
-- Playback follows cuts and gaps and preserves play/pause while scrubbing.
-- AV1 and H.264 MP4 exports offer quality and resolution choices, CPU or NVIDIA encoding, progress, and cancellation without changing source recordings.
-- Projects preserve the library and timeline edits, with interrupted-session recovery, missing-recording relinking, and preview-cache cleanup.
-- The portable Windows app includes its runtime, video tools, and application icon.
+### Fixes
 
-### Known limitations
+- **Steady playhead while moving clips** — Freely dragging a clip keeps the white playhead steady at the clip's start instead of jumping between positions.
+- **Export cleanup retries** — Temporary export files retry cleanup briefly when Windows keeps a file locked, including after canceling an export.
 
-- Windows x64 and SDR video are supported. Editing uses one video track with linked audio and the first audio stream; HDR, separate audio editing, effects, transitions, and titles are unsupported.
-- Software preview can briefly pause when switching recordings. NVIDIA Shadowplay capture targeting needs verification while a game is running.
+### Known Limitations
+
+- **Supported media & tracks** — This release supports Windows x64, SDR video, one linked video/audio track, and the first audio stream; HDR, independent audio editing, effects, titles, and transitions are unsupported.
+
+## 1.0.0 - 2026-10-09
+
+Initial portable Windows release for trimming, combining, and exporting local gameplay recordings without altering source files.
+
+### Highlights
+
+- **Non-destructive recording library** — A searchable recording library imports, previews, and drags local gameplay clips onto the timeline while leaving original files untouched.
+- **Linked timeline editing** — Linked video and audio tracks support free placement, edge snapping, trimming, splitting, quick trims, duplication, and undo/redo with real audio waveforms.
+- **Hardware & CPU MP4 export** — AV1 and H.264 MP4 exports support CPU or NVIDIA encoding with quality presets, progress reporting, and cancellation.
+
+### Editing & Playback
+
+- **Sequence playback & scrubbing** — Playback follows cuts and gaps cleanly and preserves play/pause state while scrubbing.
+- **Projects & recovery** — Saved projects retain library imports and timeline edits, with interrupted-session recovery, missing-recording relinking, and preview-cache cleanup.
+- **Zero-install portable ZIP** — The Windows x64 download bundles its runtime, video tools, and application icon with no installer or separate FFmpeg setup required.
+
+### Known Limitations
+
+- **Supported media & tracks** — This release supports Windows x64, SDR video, one linked video/audio track, and the first audio stream; HDR, independent audio editing, effects, titles, and transitions are unsupported.
+- **Preview pauses & Shadowplay verification** — Preview can briefly pause when switching between recordings (absent from exports), and NVIDIA Shadowplay capture targeting still requires testing alongside a running game.

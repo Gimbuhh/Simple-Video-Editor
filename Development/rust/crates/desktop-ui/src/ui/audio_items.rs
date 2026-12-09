@@ -14,10 +14,22 @@ impl EditorApp {
         let enabled = video.is_some_and(|id| matching_audio(&self.editor, id).is_some());
         let response = if in_menu {
             ui.add_enabled(enabled, egui::Button::new("Link audio"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
-            ui.add_enabled(enabled, theme::button("Link audio"))
+            let full_w = ui.available_width();
+            ui.add_enabled_ui(enabled, |ui| {
+                theme::studio_button(
+                    ui,
+                    theme::ButtonTone::Soft,
+                    Some(icons::Icon::Waveform),
+                    None,
+                    "Link audio",
+                    Vec2::new(full_w, 29.0),
+                    29.0,
+                )
+            })
+            .inner
         }
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_disabled_hover_text("Align audio with the video and match its trim before linking.");
         self.controls.insert("link-audio", response.rect);
         if response.clicked()
@@ -28,6 +40,8 @@ impl EditorApp {
                 Ok(()) => {
                     self.selected_audio = None;
                     self.selected = Some(video);
+                    self.inspector_tab = 0;
+                    self.settings = false;
                     self.library_preview = false;
                     self.playing = false;
                     self.scrub = None;
@@ -60,6 +74,8 @@ impl EditorApp {
         match separate_audio(&mut self.editor, id) {
             Ok(id) => {
                 self.selected_audio = Some(id);
+                self.inspector_tab = 1;
+                self.settings = false;
                 self.library_preview = false;
                 self.playing = false;
                 self.request_key.clear();
@@ -84,6 +100,7 @@ impl EditorApp {
             .collect();
         match edit_audio(&mut self.editor, command) {
             Ok(()) => {
+                self.highlight.clear_history();
                 if new {
                     self.fit_timeline |= fit_added;
                     self.selected_audio = self
@@ -173,11 +190,11 @@ impl EditorApp {
         let second_lane = self.has_linked_audio_lane();
         if second_lane {
             painter.text(
-                Pos2::new(canvas.left() + 8.0, canvas.top() + 147.0),
+                Pos2::new(canvas.left() + 10.0, canvas.top() + 147.0),
                 Align2::LEFT_CENTER,
                 "AUDIO 2",
-                FontId::proportional(12.0),
-                theme::SECONDARY,
+                FontId::proportional(11.0),
+                theme::MUTED,
             );
         }
         let mut hovered = false;
@@ -208,29 +225,19 @@ impl EditorApp {
                 .unwrap_or_default();
             let cp = painter.with_clip_rect(rect.intersect(visible));
             cp.rect_filled(rect, 4.0, theme::AUDIO);
-            if let Some(peaks) = self.waveforms.get(&clip.source) {
-                for pixel in (rect.left().max(visible.left()) as i32
-                    ..rect.right().min(visible.right()) as i32)
-                    .step_by(3)
-                {
-                    let time =
-                        clip.source_in + f64::from(pixel as f32 - rect.left()) / f64::from(zoom);
-                    let h = if settings.muted {
-                        0.0
-                    } else {
-                        peaks.get((time * 100.0) as usize).copied().unwrap_or(0.0)
-                            * 10.0_f32.powf(settings.gain_db as f32 / 20.0)
-                            * 14.0
-                    }
-                    .min(16.0);
-                    cp.line_segment(
-                        [
-                            Pos2::new(pixel as f32, rect.center().y - h),
-                            Pos2::new(pixel as f32, rect.center().y + h),
-                        ],
-                        Stroke::new(1.0, theme::WAVE),
-                    );
-                }
+            if let Some(peaks) = self.waveforms.get(&clip.source)
+                && !peaks.is_empty()
+            {
+                paint_waveform(
+                    &cp,
+                    rect,
+                    visible,
+                    peaks,
+                    clip.source_in,
+                    zoom,
+                    settings.gain_db,
+                    settings.muted,
+                );
             }
             if selected {
                 cp.rect_stroke(

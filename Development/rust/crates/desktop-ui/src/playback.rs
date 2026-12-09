@@ -15,6 +15,7 @@ use std::{
 pub struct Request {
     pub generation: u64,
     pub presentation_key: String,
+    pub content_key: String,
     pub source: Option<MediaSource>,
     pub adjustment: ClipSettings,
     pub output: OutputSettings,
@@ -38,10 +39,38 @@ impl Request {
                 || active.steps != 0)
     }
 }
+
+fn audio_filter(next: &Request) -> String {
+    let duration = (next.end - next.start).max(0.0);
+    let mut audio = format!(
+        "lavfi=[volume={}dB",
+        if next.adjustment.muted || next.adjustment.audio_separated {
+            -120.0
+        } else {
+            next.adjustment.gain_db
+        }
+    );
+    if next.adjustment.fade_in > 0.0 {
+        audio.push_str(&format!(
+            ",afade=t=in:st={}:d={}",
+            next.start, next.adjustment.fade_in
+        ));
+    }
+    if next.adjustment.fade_out > 0.0 {
+        audio.push_str(&format!(
+            ",afade=t=out:st={}:d={}",
+            next.end - next.adjustment.fade_out.min(duration),
+            next.adjustment.fade_out.min(duration)
+        ));
+    }
+    audio.push(']');
+    audio
+}
 #[derive(Clone, Default)]
 pub struct Status {
     pub generation: u64,
     pub presentation_key: Option<String>,
+    pub content_key: Option<String>,
     pub presentation_serial: u64,
     pub ready: bool,
     pub position: f64,
@@ -161,20 +190,30 @@ impl Playback {
                                 .as_ref()
                                 .is_none_or(|c| c.generation != next.generation);
                             if replace {
+                                let prev_bounds = current.as_ref().map(|c| (c.start, c.end));
                                 let reuse = current.as_ref().is_some_and(|c| {
                                     c.source == next.source
                                         && c.source.is_some()
                                         && c.adjustment == next.adjustment
                                         && c.output == next.output
                                         && c.hdr_preview == next.hdr_preview
-                                        && c.start == next.start
-                                        && c.end == next.end
+                                });
+                                let same_content = current.as_ref().is_some_and(|c| {
+                                    c.source.is_some() && c.content_key == next.content_key
                                 });
                                 *state.lock().unwrap() = Status {
                                     generation: next.generation,
                                     presentation_serial: previous.presentation_serial,
-                                    frame: if reuse { previous.frame.clone() } else { None },
-                                    gamma: if reuse { previous.gamma.clone() } else { None },
+                                    frame: if reuse || same_content {
+                                        previous.frame.clone()
+                                    } else {
+                                        None
+                                    },
+                                    gamma: if reuse || same_content {
+                                        previous.gamma.clone()
+                                    } else {
+                                        None
+                                    },
                                     decoder: if reuse {
                                         previous.decoder.clone()
                                     } else {
@@ -182,6 +221,11 @@ impl Playback {
                                     },
                                     presentation_key: if reuse {
                                         previous.presentation_key.clone()
+                                    } else {
+                                        None
+                                    },
+                                    content_key: if reuse || same_content {
+                                        previous.content_key.clone()
                                     } else {
                                         None
                                     },
@@ -279,6 +323,7 @@ impl Playback {
                                                 next.start
                                             } else {
                                                 next.position
+                                                    .min((source.duration - 0.5).max(next.start))
                                             }
                                             .to_string(),
                                         )?;
@@ -374,33 +419,13 @@ impl Playback {
                                         }
                                         player.set("aid", aid.as_deref().unwrap_or("no"))?;
                                         audio_track = aid;
-                                        let duration = next.end - next.start;
-                                        let mut audio = format!(
-                                            "lavfi=[volume={}dB",
-                                            if next.adjustment.muted
-                                                || next.adjustment.audio_separated
-                                            {
-                                                -120.0
-                                            } else {
-                                                next.adjustment.gain_db
-                                            }
-                                        );
-                                        if next.adjustment.fade_in > 0.0 {
-                                            audio.push_str(&format!(
-                                                ",afade=t=in:st={}:d={}",
-                                                next.start, next.adjustment.fade_in
-                                            ));
-                                        }
-                                        if next.adjustment.fade_out > 0.0 {
-                                            audio.push_str(&format!(
-                                                ",afade=t=out:st={}:d={}",
-                                                next.end - next.adjustment.fade_out.min(duration),
-                                                next.adjustment.fade_out.min(duration)
-                                            ));
-                                        }
-                                        audio.push(']');
-                                        player.set("af", &audio)?;
+                                        player.set("af", &audio_filter(&next))?;
                                     }
+                                } else if prev_bounds != Some((next.start, next.end))
+                                    && (next.adjustment.fade_in > 0.0
+                                        || next.adjustment.fade_out > 0.0)
+                                {
+                                    player.set("af", &audio_filter(&next))?;
                                 }
                                 if let Some(source) = &next.source {
                                     // Decode past an exclusive trim boundary if necessary,
@@ -415,17 +440,29 @@ impl Playback {
                                         .to_string(),
                                     )?;
                                 }
-                                if next.source.is_some()
-                                    && !player.seek_interruptible(next.position, || {
+                                if let Some(source) = &next.source {
+                                    let seek_target = player
+                                        .property("duration")
+                                        .and_then(|d| d.parse::<f64>().ok())
+                                        .filter(|d| d.is_finite() && *d > 0.0)
+                                        .map_or(next.position, |mpv_duration| {
+                                            clamp_near_eof_seek(
+                                                next.position,
+                                                next.start,
+                                                mpv_duration,
+                                                source.rate.frame_seconds(),
+                                            )
+                                        });
+                                    if !player.seek_interruptible(seek_target, || {
                                         stopped.load(Ordering::Acquire)
                                             || requests
                                                 .lock()
                                                 .unwrap()
                                                 .as_ref()
                                                 .is_some_and(|r| r.interrupts(&next))
-                                    })?
-                                {
-                                    continue;
+                                    })? {
+                                        continue;
+                                    }
                                 }
                                 let mut position = player
                                     .property("time-pos")
@@ -523,6 +560,8 @@ impl Playback {
                                     updated.presentation_serial.wrapping_add(1);
                                 updated.presentation_key =
                                     next.source.as_ref().map(|_| next.presentation_key.clone());
+                                updated.content_key =
+                                    next.source.as_ref().map(|_| next.content_key.clone());
                             }
                             player.set("volume", &next.volume.to_string())?;
                             player.set_paused(!next.playing || next.source.is_none())?;
@@ -680,6 +719,19 @@ impl Drop for Playback {
     }
 }
 
+/// Clamp near-EOF seeks when ffprobe container duration slightly exceeds
+/// libmpv's demuxed stream duration so endpoint scrubs land on the final frame.
+fn clamp_near_eof_seek(position: f64, start: f64, mpv_duration: f64, frame_seconds: f64) -> f64 {
+    if position >= mpv_duration - 0.001 && position <= mpv_duration + 1.0 {
+        let frame_step = frame_seconds.max(0.005);
+        (mpv_duration - frame_step)
+            .max(start)
+            .min((mpv_duration - 0.001).max(0.0))
+    } else {
+        position
+    }
+}
+
 /// Bound only the preview transform. Project settings and export stay exact.
 pub fn preview_output(
     mut output: OutputSettings,
@@ -759,5 +811,18 @@ mod tests {
             false,
         );
         assert_eq!((portrait.width, portrait.height), (540, 960));
+    }
+
+    #[test]
+    fn near_eof_seek_clamps_inside_mpv_duration_without_altering_interior_seeks() {
+        let frame = 1.0 / 60.0;
+        // Interior seeks pass through untouched.
+        assert_eq!(clamp_near_eof_seek(42.5, 0.0, 170.215, frame), 42.5);
+        // When ffprobe duration (170.240) slightly exceeds mpv duration (170.215),
+        // an endpoint seek (170.2233) clamps safely inside mpv's duration.
+        let clamped = clamp_near_eof_seek(170.240 - frame, 0.0, 170.215, frame);
+        assert!(clamped < 170.215 && clamped >= 170.215 - frame - 0.001);
+        // Far out-of-range seeks are not silently masked.
+        assert_eq!(clamp_near_eof_seek(200.0, 0.0, 170.215, frame), 200.0);
     }
 }

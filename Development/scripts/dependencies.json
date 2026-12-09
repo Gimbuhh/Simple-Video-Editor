@@ -21,5 +21,12 @@
     "ffprobe.exe": "5CB35F295071CED48B19FF50E1429D3F96AAFE9816A5617BCEFCE7105C887CEC",
     "swresample-6.dll": "335D45E2C71C5B0E3A5BE9E5823B81A4372D41396FD157DD28505119624803E2",
     "swscale-9.dll": "334A0BDA5B1097B7E338ACB3AD996B4E66B23ACEE48976D21DE22F06ABFE371F"
-  }
+  },
+  "OnnxRuntimeVersion": "1.32.0",
+  "OnnxRuntimeUrl": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg",
+  "OnnxRuntimeArchiveSha256": "A9150BC2992CBBB6722070DA9910E1FFA989A8BFC67BDD5BB8E745CA755641DB",
+  "OnnxRuntimeLibrarySha256": "348C3D29D6995EEE37E3451825EADDB7EA7400BE3AFDA6CA2286B12BC775F042",
+  "YamnetUrl": "https://huggingface.co/mydubber-org/yamnet-onnx/resolve/main/yamnet.onnx",
+  "YamnetSha256": "844EE869CA5426D12C6AA1876280C40099487BDA74827DA1CCBEEAFFBE7143DD",
+  "YamnetLicenseUrl": "https://raw.githubusercontent.com/tensorflow/models/master/LICENSE"
 }

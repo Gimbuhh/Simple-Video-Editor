@@ -55,7 +55,11 @@ impl Tools {
         unlinked(&self.cache)?;
         let mut count = 0;
         let mut bytes = 0;
-        for (kind, extension) in [("thumbnails", "bmp"), ("waveforms", "peaks")] {
+        for (kind, extension) in [
+            ("thumbnails", "bmp"),
+            ("waveforms", "peaks"),
+            ("highlights", "json"),
+        ] {
             let directory = self.cache.join(kind);
             unlinked(&directory)?;
             if !directory.exists() {
