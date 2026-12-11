@@ -8,7 +8,7 @@ No installer, no account, and no cloud uploads. Everything—including automatic
 
 ## Getting started
 
-1. Download and extract the complete portable ZIP from [Windows releases](https://github.com/Gimbuhh/simple-video-editor/releases) *(requires access to this private repository)*.
+1. Download and extract the complete Windows x64 portable ZIP from the [latest release](https://github.com/Gimbuhh/Simple-Video-Editor/releases/latest).
 2. Keep the **bin** and **docs** folders beside **Simple Video Editor.exe** and launch it—no installer, .NET runtime, or separate FFmpeg install is needed.
 3. Saved Quick Clip shortcuts update automatically when you open a newer release.
 
