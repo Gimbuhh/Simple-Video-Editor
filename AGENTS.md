@@ -16,7 +16,7 @@ This folder is the canonical Git checkout for the private repository:
 ## Build and verification
 
 - Run scripts from the repository root; see `docs/development.md`.
-- `Development/rust/crates/desktop-ui/Cargo.toml` is the authoritative app version after the Rust cutover. Keep README, changelog, release notes, and release metadata consistent. The 1.0.4 C# implementation is restored from its pinned Git commit only for isolated legacy parity tests.
+- `Development/rust/crates/desktop-ui/Cargo.toml` is the authoritative app version after the Rust cutover. Keep README, changelog, release notes, and release metadata consistent. The v1.0.4 C# implementation is restored from its pinned Git commit only for isolated legacy parity tests.
 - Run repository checks and core/media checks for relevant changes. Run desktop UI checks for interaction/layout changes; GPU tests require compatible NVIDIA hardware. Report any unavailable checks accurately.
 - Preserve original recordings, saved trim boundaries, timeline gaps, and linked audio/video behavior.
 - Build the portable app with `Development/scripts/build.ps1 -Zip`. Do not replace a running app or stop the user's editor; use `-OutputName App-Updated` if needed.
@@ -25,6 +25,7 @@ This folder is the canonical Git checkout for the private repository:
 ## Releases
 
 - Follow `docs/releasing.md`; keep native dependency pins and license notices together.
+- Label release versions with a `v` prefix in changelog headings (`## v<version> - <date>`), release titles (`Simple Video Editor v<version>`), and prose. Keep numeric version fields, release-note filenames, and ZIP names unprefixed.
 - Generate ZIP names from the authoritative app version: `SimpleVideoEditor-<version>-win-x64.zip` and its checksum. Local `Releases/` must retain only the current package pair; remove older generated packages only after the replacement passes version, layout, and checksum checks. Never infer app version from a filename alone.
 - Run `Development/scripts/test-packaging.ps1` and portable-package verification before a release. Preserve previously published GitHub releases and their assets.
 - Keep the release named by `MediaMirrorTag` available: its portable ZIP restores the exact native dependencies if upstream rolling downloads disappear.

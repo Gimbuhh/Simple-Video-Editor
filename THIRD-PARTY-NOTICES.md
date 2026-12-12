@@ -50,7 +50,7 @@ build-time dependency and is not included in the portable app.
 
 ## Isolated legacy test oracle
 
-Optional differential tests restore the exact 1.0.4 implementation from Git and compile it with the pinned .NET 10 SDK. This test-only implementation and its runtime are excluded from the Rust portable package. Previously published 1.0.x bundles retain their own .NET/WPF notices.
+Optional differential tests restore the exact v1.0.4 implementation from Git and compile it with the pinned .NET 10 SDK. This test-only implementation and its runtime are excluded from the Rust portable package. Previously published v1.0.x bundles retain their own .NET/WPF notices.
 
 - Source and licenses: https://github.com/dotnet/runtime and https://github.com/dotnet/wpf
 

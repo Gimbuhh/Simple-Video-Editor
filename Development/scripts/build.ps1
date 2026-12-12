@@ -78,7 +78,7 @@ foreach ($editorRustDependency in $editorRustMetadata.packages | Where-Object so
 $editorRustCompilerNotices=Join-Path $env:RUSTUP_HOME "toolchains/$env:RUSTUP_TOOLCHAIN/share/doc/rust"
 foreach ($editorRustNotice in Get-ChildItem -LiteralPath $editorRustCompilerNotices -File | Where-Object Name -Match '^(LICENSE|COPYRIGHT)') {Copy-Item -LiteralPath $editorRustNotice.FullName -Destination (Join-Path $editorRustLicenses ('rust-'+$editorRustNotice.Name))}
 @"
-SIMPLE VIDEO EDITOR $editorRustVersion
+SIMPLE VIDEO EDITOR v$editorRustVersion
 
 Run Simple Video Editor.exe. Keep bin and docs beside it.
 No .NET runtime or installation is required.

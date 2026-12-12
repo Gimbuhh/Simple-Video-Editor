@@ -2,7 +2,7 @@
 
 A fast, portable Windows video editor for trimming, combining, and exporting local gameplay clips and recordings—without ever modifying your original files.
 
-![ARC Raiders gameplay open in Simple Video Editor 1.2.0 showing a suggested highlight selected on the timeline with filmstrip thumbnails, activity curve, audio waveform, and Trim inspector](docs/images/editor.png)
+![ARC Raiders gameplay open in Simple Video Editor v1.2.0 showing a suggested highlight selected on the timeline with filmstrip thumbnails, activity curve, audio waveform, and Trim inspector](docs/images/editor.png)
 
 No installer, no account, and no cloud uploads. Everything—including automatic highlight detection and hardware-accelerated export—runs 100% locally on your PC.
 
@@ -72,7 +72,7 @@ Omit `-Gpu` if you do not have compatible NVIDIA hardware. `setup.ps1` restores 
 | --- | --- |
 | `Development/rust/crates/` | Rust application, editor core, media engine, project store, and Windows integration |
 | `Development/assets/` | Authored app icons and Windows manifest |
-| `Development/tests/RustParityOracle/` | Test-only parity oracle restored from the legacy 1.0.4 commit |
+| `Development/tests/RustParityOracle/` | Test-only parity oracle restored from the legacy v1.0.4 commit |
 | `Development/scripts/` | Setup, repository checks, build, test, and cleanup scripts |
 | `App*/`, `Releases/`, `Development/artifacts/` | Ignored generated bundles, release ZIPs, and verification outputs |
 

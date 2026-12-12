@@ -220,7 +220,7 @@ impl EditorApp {
         let left_collapsed = (launch.background || launch.add_to_timeline)
             && startup_paths.len() == 1
             && verification.is_none();
-        // Explicit files take priority, as in 1.0.x. Other interrupted sessions
+        // Explicit files take priority, as in v1.0.x. Other interrupted sessions
         // remain available on the next launch without filenames.
         let startup_recovery = if startup_paths.is_empty() {
             recovery.candidates().into_iter().next()
@@ -278,7 +278,7 @@ impl EditorApp {
                 let plural = if count == 1 { "" } else { "s" };
                 Some((
                     format!(
-                        "Updated Quick Clip shortcut{plural} to {}",
+                        "Updated Quick Clip shortcut{plural} to v{}",
                         env!("CARGO_PKG_VERSION")
                     ),
                     Instant::now(),
@@ -1485,7 +1485,7 @@ impl EditorApp {
                                 self.start_waveforms();
                                 if legacy {
                                     self.set_message(
-                                        "Legacy project opened · Save a new copy; 1.0.x cannot read 1.1 projects",
+                                        "Legacy project opened · Save a new copy; v1.0.x cannot read v1.1 projects",
                                     );
                                 } else {
                                     self.set_transient_message("Project opened", 3.5);
@@ -2183,10 +2183,10 @@ impl eframe::App for EditorApp {
         self.verify(ctx);
         let project_name = self.project_display_name();
         let title = if project_name == "Untitled" {
-            format!("Simple Video Editor {}", env!("CARGO_PKG_VERSION"))
+            format!("Simple Video Editor v{}", env!("CARGO_PKG_VERSION"))
         } else {
             format!(
-                "{project_name} — Simple Video Editor {}",
+                "{project_name} — Simple Video Editor v{}",
                 env!("CARGO_PKG_VERSION")
             )
         };

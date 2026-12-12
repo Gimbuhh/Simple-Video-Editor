@@ -1,6 +1,6 @@
-# C# 1.0.4 and Rust 1.1.0 — 2026-10-28
+# C# v1.0.4 and Rust v1.1.0 — 2026-10-28
 
-Rust 1.1 adds HDR preview/export, per-section audio and framing, HEVC, timeline filmstrips and decoded-timestamp VFR navigation. The graphite interface and functional source cutover are complete; final physical acceptance remains in the [release checklist](release-readiness.md).
+Rust v1.1 adds HDR preview/export, per-section audio and framing, HEVC, timeline filmstrips and decoded-timestamp VFR navigation. The graphite interface and functional source cutover are complete; final physical acceptance remains in the [release checklist](release-readiness.md).
 
 ## Measured artifacts
 
@@ -30,6 +30,6 @@ Rust restores project/media filename startup, ordered relative/Unicode paths, po
 
 The [status ledger](rust-rewrite-status.md) records current core, desktop, audio recovery/fallback, media/GPU, layout, physical monitor, startup and portable-package checks. Current-display HDR appearance is user-confirmed; the separate Windows/NVIDIA game-switch recording problem is user-confirmed as external. Broader physical HDR-toggle, mixed-DPI and full screen-reader workflows remain acceptance work.
 
-Projects saved by 1.1 cannot be read by 1.0.x. Basic edits use schema 2; separated audio uses schema 3, which earlier Rust candidates also cannot read. Keep original schema-1 projects and the published C# ZIP for rollback. The original ZIP hash remains `5503f27981238c9d38e9e0b31fce8075b0c26511727fdfd16f6c0ef772e86493`. No C# production runtime/source remains in the Rust app; the pinned historical oracle is retained only for isolated parity tests.
+Projects saved by v1.1 cannot be read by v1.0.x. Basic edits use schema 2; separated audio uses schema 3, which earlier Rust candidates also cannot read. Keep original schema-1 projects and the published C# ZIP for rollback. The original ZIP hash remains `5503f27981238c9d38e9e0b31fce8075b0c26511727fdfd16f6c0ef772e86493`. No C# production runtime/source remains in the Rust app; the pinned historical oracle is retained only for isolated parity tests.
 
 Evidence: version-comparison/b7c46c74995e41e5909d73231255fe97. Reproduce with `Development/scripts/compare-implementations.ps1 -LegacyApp <extracted-CSharp-bundle> -RustApp App -Source <generated-4K-SDR-recording> -Visible -OrdinaryStartup`. Temporary extracted bundles can be removed after measurement; reports, the original ZIP and Git history remain available.

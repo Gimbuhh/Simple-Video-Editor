@@ -52,5 +52,5 @@ jobs:
             exit 0
           }
           $editorPackage = "Releases/SimpleVideoEditor-$editorVersion-win-x64.zip"
-          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title "Simple Video Editor $editorVersion" --notes-file "release-notes/$editorVersion.md" $editorPackage ($editorPackage + '.sha256')
+          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title "Simple Video Editor v$editorVersion" --notes-file "release-notes/$editorVersion.md" $editorPackage ($editorPackage + '.sha256')
           if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed.' }

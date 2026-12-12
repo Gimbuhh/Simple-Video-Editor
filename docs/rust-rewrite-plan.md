@@ -1,4 +1,4 @@
-# Simple Video Editor 1.1 — Rust Rewrite Plan
+# Simple Video Editor v1.1 — Rust Rewrite Plan
 
 Updated: 2026-10-23 (original proposal: 2026-10-09)
 
@@ -12,7 +12,7 @@ The [C#/Rust comparison](rust-csharp-comparison.md) tracks restored launch-file 
 
 Replace the C#/WPF application with a Rust desktop application, preserve the existing editing workflow and saved projects, and add a usable HDR workflow plus a small set of practical editing improvements.
 
-Ship Windows x64 first. Keep the architecture portable, but do not make macOS/Linux releases a requirement for 1.1.0. Keep recordings local, edits non-destructive, and the portable ZIP self-contained. No account or online service is required.
+Ship Windows x64 first. Keep the architecture portable, but do not make macOS/Linux releases a requirement for v1.1.0. Keep recordings local, edits non-destructive, and the portable ZIP self-contained. No account or online service is required.
 
 A successful rewrite means Rust owns editor state, persistence, playback coordination, export orchestration, and UI interaction. The released app has no C#/.NET runtime dependency. FFmpeg, FFprobe, and a native playback engine can remain bundled dependencies; rewriting codecs is outside scope.
 
@@ -20,15 +20,15 @@ Rust alone is not a guarantee of faster encoding, smoother scrubbing, or a safer
 
 ## 2. Reference baseline and evidence
 
-Implementation reference: published 1.0.4 at commit `dd65df13a41490e8168a624b65fcff6a27956940`. The starting checkout is `fb1fbf7641146d7a1d9211c56ad77bb44f1ec46b`, with unchanged app source and existing tests relative to that release. Exact artifact identity and reproduction evidence are in the [status ledger](rust-rewrite-status.md).
+Implementation reference: published v1.0.4 at commit `dd65df13a41490e8168a624b65fcff6a27956940`. The starting checkout is `fb1fbf7641146d7a1d9211c56ad77bb44f1ec46b`, with unchanged app source and existing tests relative to that release. Exact artifact identity and reproduction evidence are in the [status ledger](rust-rewrite-status.md).
 
 The inspected app uses WPF, libmpv software preview, FFmpeg/FFprobe processes, JSON projects, and linked video/audio clips. The source contains approximately 3,000 lines of C#/XAML. HDR is currently detected and rejected. Preview uses an 8-bit BGR buffer, while export normalizes video to SDR BT.709 and 8-bit YUV420.
 
-The reproduced baseline passes 103 core/media checks and 233 WPF UI checks. These are starting evidence, not proof of Rust parity. Current shipping-version documentation identifies 1.0.4.
+The reproduced baseline passes 103 core/media checks and 233 WPF UI checks. These are starting evidence, not proof of Rust parity. Current shipping-version documentation identifies v1.0.4.
 
 Before implementation:
 
-- [x] Select the latest approved, merged 1.0.x commit and identify its exact release artifact and SHA-256.
+- [x] Select the latest approved, merged v1.0.x commit and identify its exact release artifact and SHA-256.
 - [x] Record toolchain versions, native dependency pins, source inventory, build commands, fixtures, and known limitations.
 - [x] Reproduce the baseline build and relevant checks. Compare repeated builds only if reproducible binary output is claimed.
 - [x] Record each retained behavior in a contract ledger, with its current evidence, new owner, and test.
@@ -40,23 +40,23 @@ If the baseline cannot be reproduced, resolve that gate before dependent migrati
 
 The extra features below are recommendations. Confirm the required-versus-stretch split at the first milestone.
 
-| Priority | Feature | 1.1 acceptance requirement |
+| Priority | Feature | v1.1 acceptance requirement |
 | --- | --- | --- |
-| Required | Rust application and 1.x feature parity | All retained editing contracts pass in the packaged Rust application. |
+| Required | Rust application and v1.x feature parity | All retained editing contracts pass in the packaged Rust application. |
 | Required | HDR10/PQ and HLG import | Detect color properties and bit depth; display understandable HDR labels; handle missing/conflicting metadata explicitly. |
 | Required | HDR preview and SDR fallback | Actual HDR presentation on supported Windows HDR displays; deliberate tone-mapped preview on SDR displays or incompatible hardware. |
 | Required | HDR export | Verified 10-bit HDR10 output through supported AV1 and HEVC paths, with correct signaling; SDR export remains available. |
 | Required | Mixed HDR/SDR projects | A project output profile defines conversions consistently for preview and export. |
-| Recommended for 1.1 | Audio stream selection and simple audio controls | Choose game/microphone streams where present; per-clip gain, mute, and fades are saved, undoable, previewed, and exported consistently. |
-| Recommended for 1.1 | Explicit project/export profiles | Resolution, rational frame rate, color profile, and quality settings are visible and saved; presets include source size, 1080p, and vertical output. |
-| Recommended for 1.1 | Non-destructive crop, framing, and rotation | Fit/fill/custom crop with predictable preview/export results, including rotated and non-square-pixel media. |
+| Recommended for v1.1 | Audio stream selection and simple audio controls | Choose game/microphone streams where present; per-clip gain, mute, and fades are saved, undoable, previewed, and exported consistently. |
+| Recommended for v1.1 | Explicit project/export profiles | Resolution, rational frame rate, color profile, and quality settings are visible and saved; presets include source size, 1080p, and vertical output. |
+| Recommended for v1.1 | Non-destructive crop, framing, and rotation | Fit/fill/custom crop with predictable preview/export results, including rotated and non-square-pixel media. |
 | Stretch | Proxy editing | Low-resolution editing copies improve difficult sources without changing original-source export or timestamp mapping. |
 | Stretch | Timeline markers | Named markers support navigation and are stored in the project. |
 | Stretch | Export queue | Jobs freeze a project snapshot and output settings; canceling one job leaves originals and unrelated outputs intact. |
-| Later | Independent music tracks, titles, transitions, effects, full multitrack compositing | Separate design and verification work after 1.1, unless a feature is explicitly promoted into scope. |
+| Later | Independent music tracks, titles, transitions, effects, full multitrack compositing | Separate design and verification work after v1.1, unless a feature is explicitly promoted into scope. |
 | Later | macOS/Linux, Dolby Vision, HDR10+ metadata preservation, automatic updates | Separate platform/format/security work. |
 
-Do not expand 1.1 into a general-purpose professional NLE. If scope grows, move stretch features into 1.2 instead of weakening HDR, parity, or release verification.
+Do not expand v1.1 into a general-purpose professional NLE. If scope grows, move stretch features into v1.2 instead of weakening HDR, parity, or release verification.
 
 ## 4. Technology choice: decide through a prototype
 
@@ -198,18 +198,18 @@ Read existing schema-version-1 `.sveproject` files, including older files withou
 
 Introduce schema version 2 only when needed for the new settings. Store stable source/clip IDs, selected streams, audio adjustments, framing, project color/output settings, and markers if implemented. Include application version separately from schema version.
 
-Open old projects without rewriting them. Save upgraded projects to a new filename by default and explain that 1.0.x cannot read new 1.1 features. Do not silently overwrite the only compatible original.
+Open old projects without rewriting them. Save upgraded projects to a new filename by default and explain that v1.0.x cannot read new v1.1 features. Do not silently overwrite the only compatible original.
 
 Migration requirements:
 
-- [x] Fixture-based import and semantic round-trip comparison against 1.x.
+- [x] Fixture-based import and semantic round-trip comparison against v1.x.
 - [x] Finite/range/size validation before filesystem or media access.
 - [x] Clear rejection of unsupported future schemas.
 - [x] Atomic saves and recoverable failure during replacement.
 - [x] Independent recovery-session ownership, with safe upgrade behavior.
 - [x] Cache namespace/version migration that never treats original media as disposable.
 
-A return to 1.0.x uses the preserved original project. Do not promise a downgrade export until a tested conversion can explain which 1.1 features would be lost.
+A return to v1.0.x uses the preserved original project. Do not promise a downgrade export until a tested conversion can explain which v1.1 features would be lost.
 
 ## 10. Additional feature details
 
@@ -245,7 +245,7 @@ Keep the app offline by default. Telemetry, automatic updates, and remote media 
 
 | Milestone | Work | Exit gate |
 | --- | --- | --- |
-| M0: baseline and scope | Freeze approved 1.x artifact, contract ledger, fixture inventory, required/stretch list. | Reproducible baseline and agreed 1.1 scope. |
+| M0: baseline and scope | Freeze approved v1.x artifact, contract ledger, fixture inventory, required/stretch list. | Reproducible baseline and agreed v1.1 scope. |
 | M1: rendering/HDR spike | Compare UI/video integration, actual HDR, SDR fallback, scrubbing, capture compatibility, and one HDR export. | Technology decision backed by working packaged prototypes. |
 | M2: Rust domain and persistence | Editor commands, time model, undo/redo, validation, schema-1 import, schema-2 saves/recovery. | Pure/differential tests and lossless legacy-project semantics. |
 | M3: working vertical slice | Import -> library -> timeline -> playback -> trim/split -> SDR export. | Real Rust desktop workflow runs end to end without C# as runtime owner. |
@@ -253,7 +253,7 @@ Keep the app offline by default. Telemetry, automatic updates, and remote media 
 | M5: HDR | Color model, mixed timelines, SDR tone mapping, native HDR preview, 10-bit output and metadata verification. | HDR acceptance matrix passes on declared hardware/display combinations. |
 | M6: selected additions | Audio controls and profiles/framing; promote stretch features only if capacity permits. | Each feature is saved, undoable where applicable, previewed and exported correctly. |
 | M7: beta and release candidate | Performance, failure injection, security review, packaging, documentation and user testing. | Release checklist passes; remaining limitations are explicit. |
-| M8: cutover | Remove superseded C# production paths and temporary adapters; finalize 1.1 metadata and packages. | One authoritative Rust production implementation; user approval before merge/publication. |
+| M8: cutover | Remove superseded C# production paths and temporary adapters; finalize v1.1 metadata and packages. | One authoritative Rust production implementation; user approval before merge/publication. |
 
 Track each replacement through: **implemented -> production reachable -> verified -> legacy owner removed**.
 
@@ -266,7 +266,7 @@ Provide schedule and effort estimates after M1. HDR presentation and UI integrat
 Run verification in layers:
 
 1. Pure Rust tests: edit commands, checked time arithmetic, snapping, stream choices, color-plan selection, schema parsing and migration.
-2. Differential tests: frozen 1.x fixtures and expected editing outcomes, with approved feature differences recorded separately.
+2. Differential tests: frozen v1.x fixtures and expected editing outcomes, with approved feature differences recorded separately.
 3. Native integration: load/seek generations, repeated shutdown, stale events, source switching, encoder/filter capability detection.
 4. Media output: full decode, frame counts, trim boundaries, silent gaps, audio alignment/levels, 10-bit/color metadata, cancellation and replacement.
 5. Real desktop interaction: pointer capture, rapid scrubbing, focus, keyboard shortcuts, dialogs, accessibility, 100-200% DPI and small/wide windows.
@@ -289,7 +289,7 @@ Follow the existing repository policy throughout implementation:
 - Final ZIP: `SimpleVideoEditor-1.1.0-win-x64.zip` plus its SHA-256 checksum.
 - Check the embedded executable version, structure, and checksum before replacing/pruning older generated local package pairs.
 - Port the existing packaging safeguard tests to the Rust build pipeline.
-- Preserve published 1.x releases and the dependency mirror named by `MediaMirrorTag`. Change native pins and mirror policy together only after verifying a recoverable matching bundle.
+- Preserve published v1.x releases and the dependency mirror named by `MediaMirrorTag`. Change native pins and mirror policy together only after verifying a recoverable matching bundle.
 - Build and test alternate app output folders when a user editor is running. Never stop or replace the running app.
 - Tag the merged main commit only after checks pass. Create a draft release, verify downloaded assets, and publish only with user authorization.
 - Clean reproducible build tools/output only after the final app bundle is verified. Preserve source, release artifacts, original media, projects, and rollback evidence.
@@ -297,7 +297,7 @@ Follow the existing repository policy throughout implementation:
 ## 15. Definition of done
 
 - [x] Rust owns all planned production responsibilities; no C#/.NET dependency or expired bridge remains in the candidate package.
-- [x] Retained 1.x editing behavior and project compatibility have evidence.
+- [x] Retained v1.x editing behavior and project compatibility have evidence.
 - [ ] HDR import, true HDR preview where supported, labeled SDR fallback, mixed projects, and HDR/SDR exports meet the agreed scope.
 - [x] Selected additional features behave consistently across persistence, undo, preview, and export.
 - [ ] Smooth scrubbing, async cancellation, source protection, recovery, and safe native shutdown pass.
@@ -306,19 +306,19 @@ Follow the existing repository policy throughout implementation:
 - [x] Version, changelog, release notes, user guide, shortcuts, and portable artifacts agree.
 - [ ] The user has tested the release candidate and approved merge.
 - [ ] The merged commit is tagged and the verified draft is published only when authorized.
-- [x] Rollback remains possible with preserved 1.x releases and original project files.
+- [x] Rollback remains possible with preserved v1.x releases and original project files.
 
 ## 16. Decisions to settle at kickoff
 
-1. Confirm the required 1.1 feature list: audio controls and framing/profiles are recommended; markers, proxies, and queues are stretch work.
+1. Confirm the required v1.1 feature list: audio controls and framing/profiles are recommended; markers, proxies, and queues are stretch work.
 2. Identify the physical HDR display(s) and representative PQ/HLG recordings available for testing.
 3. Ratify the UI/rendering choice after the HDR prototype, including the tradeoff between true HDR/GPU presentation and the existing software-only capture behavior.
 4. Confirm Windows versions and encoder paths that must be supported.
-5. Decide whether the first 1.1 release should include any independent audio track or keep that for 1.2.
+5. Decide whether the first v1.1 release should include any independent audio track or keep that for v1.2.
 
 Implementation started on 2026-10-20. See [rewrite status](rust-rewrite-status.md) for evidence and outstanding gates.
 
 
 ## 17. Confirmed follow-up: transitions
 
-Version 1.1.0 keeps hard cuts as the default and adds no transition effects. After the rewrite and HDR verification, consider a per-boundary cross dissolve with adjustable duration and an independently enabled audio crossfade. Use available source handles without moving clips, shortening the timeline, changing saved trims, or closing gaps. Limit duration when handles are insufficient. Preview and export must blend in a shared working color space, and transitions must persist and support undo/redo. Reserve a boundary-effect design seam; do not ship placeholder transition controls or commit to a schema before implementation.
+v1.1.0 keeps hard cuts as the default and adds no transition effects. After the rewrite and HDR verification, consider a per-boundary cross dissolve with adjustable duration and an independently enabled audio crossfade. Use available source handles without moving clips, shortening the timeline, changing saved trims, or closing gaps. Limit duration when handles are insufficient. Preview and export must blend in a shared working color space, and transitions must persist and support undo/redo. Reserve a boundary-effect design seam; do not ship placeholder transition controls or commit to a schema before implementation.

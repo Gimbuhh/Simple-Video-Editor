@@ -1,6 +1,6 @@
 # Rust application workspace
 
-This workspace owns the production Simple Video Editor 1.1.0 candidate. The application's Cargo.toml is the version authority. See the [user guide](../../docs/user-guide.md), [development commands](../../docs/development.md) and [contract/cutover ledger](../../docs/rust-rewrite-status.md).
+This workspace owns the production Simple Video Editor v1.1.0 candidate. The application's Cargo.toml is the version authority. See the [user guide](../../docs/user-guide.md), [development commands](../../docs/development.md) and [contract/cutover ledger](../../docs/rust-rewrite-status.md).
 
 Rust owns all production editor, persistence, media, playback, export and UI responsibilities. No C#/.NET bridge or runtime is packaged. The legacy C# project is restored from an exact Git commit only for isolated differential tests. Current-display HDR preview and local game capture checks pass; the user confirmed the separate game-switch recording issue is external. Broader display/DPI/accessibility and startup follow-up remain tracked in the ledger; the PR stays open for user testing.
 
@@ -53,7 +53,7 @@ Rust 1.90.0, bootstrap checksum and Cargo.lock are pinned. Tools, downloaded
 crates and build output stay ignored inside the workspace. GNU is sufficient
 for this pure foundation; the rendering spike will settle production tooling.
 The workspace version 0.1.0 identifies private tools; the C# project still owns
-shipping version 1.0.4 until verified cutover to application version 1.1.0.
+shipping v1.0.4 until verified cutover to v1.1.0.
 
 Workspace source uses the repository MIT license. Locked crates retain their own
 license terms; inspect `cargo metadata --locked --offline` for exact versions and

@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 - 2026-12-06
+## v1.2.0 - 2026-12-06
 
 A feature and visual update introducing local Suggested highlight trimming, separate clip export, a one-button Stream Deck and Shadowplay workflow with multi-tab clips, and the obsidian Studio Craft workspace.
 
@@ -57,27 +57,27 @@ A feature and visual update introducing local Suggested highlight trimming, sepa
 - **In-place trim & smooth resize preview** — Same-source trim drags and accepted highlight trims update playback bounds in place without reloading the media stream, resizing the window keeps the current preview frame visible without flashing **Preparing preview…**, and seeking to the timeline endpoint settles reliably on the final frame.
 - **Lower UI and dialog overhead** — Library, inspector, and bounded waveform updates do less work per frame on longer recordings, and folder picking and shortcut creation use native Windows dialogs directly instead of launching background PowerShell processes.
 - **Highlight cache cleanup** — **Clear generated cache** now removes cached highlight analyses alongside thumbnails and waveforms while leaving recordings, projects, and recovery files untouched.
-- **1.1.0 project compatibility** — Project files remain compatible with 1.1.0 (schema 2 and schema 3).
+- **v1.1.0 project compatibility** — Project files remain compatible with v1.1.0 (schema 2 and schema 3).
 
 ### Known Limitations
 
 - **Highlight detection scope** — Suggested highlight targets longer uncut gameplay replays with a distinct action or vocal peak; already-trimmed clips, continuously loud footage, or quiet screen recordings may abstain or need manual handle adjustment.
 - **Capture trigger** — Background `--watch-new-clip` monitors newly saved recordings in the chosen folder; triggering Shadowplay Instant Replay itself still uses your NVIDIA hotkey or Stream Deck Multi Action.
 
-## 1.1.0 - 2026-11-03
+## v1.1.0 - 2026-11-03
 
 A Rust rewrite with native HDR preview and export, independent audio editing, per-section framing controls, timeline filmstrips, and a smaller portable download.
 
 ### Breaking Changes
 
-- **New project format** — Projects saved in 1.1 use a format that 1.0.x cannot open. Keep your original project files and the 1.0.4 app available if you need to roll back.
+- **New project format** — Projects saved in v1.1 use a format that v1.0.x cannot open. Keep your original project files and the v1.0.4 app available if you need to roll back.
 
 ### Highlights
 
 - **Native HDR & calibrated SDR** — HDR recordings support native HDR preview, HDR10 export, and SDR conversion that preserves contrast, color, and shadow detail.
 - **Independent audio editing** — Audio separates from video for independent trimming, placement, volume, mute, fades, and track selection, and links back when geometry matches.
 - **Timeline filmstrips & live drops** — Timeline clips display sampled video frames, and dragging a recording from the library previews its placement before dropping.
-- **Standalone Rust portable build** — Removing the bundled .NET runtime reduces the measured portable download by about 25% compared with 1.0.4.
+- **Standalone Rust portable build** — Removing the bundled .NET runtime reduces the measured portable download by about 25% compared with v1.0.4.
 
 ### Editing & Media
 
@@ -95,7 +95,7 @@ A Rust rewrite with native HDR preview and export, independent audio editing, pe
 - **Automatic audio output recovery** — Preview reconnects automatically to your Windows audio output if the device becomes temporarily unavailable.
 - **Graphite workspace refresh** — A cleaner graphite interface brings clearer text, larger recording thumbnails, blue trim handles, a scissors icon, top-right **Export**, sidebar export settings, and quick trims inside clip menus.
 
-## 1.0.4 - 2026-10-09
+## v1.0.4 - 2026-10-09
 
 ### Packaging
 
@@ -106,7 +106,7 @@ A Rust rewrite with native HDR preview and export, independent audio editing, pe
 - **Smooth scrubber & ruler drags** — The white playhead tracks the pointer continuously when dragging the recording scrubber or timeline ruler—including backward drags and crossing clips or gaps—without jumping to older decoded frames.
   - Releasing the pointer settles on the final frame and restores your previous play/pause state.
 
-## 1.0.3 - 2026-10-09
+## v1.0.3 - 2026-10-09
 
 ### Security
 
@@ -124,7 +124,7 @@ A Rust rewrite with native HDR preview and export, independent audio editing, pe
 
 - **Bounded timeline timestamps & ruler zoom** — Extreme project timestamps are rejected, ruler drawing uses scale-aware tick spacing with a fixed work limit, and long-timeline zoom no longer hits invalid clamp ranges.
 
-## 1.0.2 - 2026-10-09
+## v1.0.2 - 2026-10-09
 
 ### Packaging & Timeline
 
@@ -139,7 +139,7 @@ A Rust rewrite with native HDR preview and export, independent audio editing, pe
 
 - **Supported media & tracks** — This release supports Windows x64, SDR video, one linked video/audio track, and the first audio stream; HDR, independent audio editing, effects, titles, and transitions are unsupported.
 
-## 1.0.1 - 2026-10-09
+## v1.0.1 - 2026-10-09
 
 ### Fixes
 
@@ -150,7 +150,7 @@ A Rust rewrite with native HDR preview and export, independent audio editing, pe
 
 - **Supported media & tracks** — This release supports Windows x64, SDR video, one linked video/audio track, and the first audio stream; HDR, independent audio editing, effects, titles, and transitions are unsupported.
 
-## 1.0.0 - 2026-10-09
+## v1.0.0 - 2026-10-09
 
 Initial portable Windows release for trimming, combining, and exporting local gameplay recordings without altering source files.
 
