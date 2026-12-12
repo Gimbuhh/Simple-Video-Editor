@@ -1,6 +1,6 @@
-# 1.1.0 release checklist — 2026-11-03
+# v1.1.0 release checklist — 2026-11-03
 
-Version 1.1.0 introduces the Rust implementation and the editing features described in the changelog and release notes. This checklist records verification and compatibility coverage for the release. PR #8 tracks the source changes; merging and publishing follow the [release procedure](releasing.md).
+v1.1.0 introduces the Rust implementation and the editing features described in the changelog and release notes. This checklist records verification and compatibility coverage for the release. PR #8 tracks the source changes; merging and publishing follow the [release procedure](releasing.md).
 
 ## Software verification
 
@@ -29,5 +29,5 @@ NVIDIA can separately recognize the editor as a game. A [per-editor driver exclu
 
 - Finish testing the packaged App and explicitly approve the PR merge after its checks pass. PR #8 remains open until then.
 - Create a version tag only from the merged main commit. The workflow prepares a draft; publishing requires separate authorization.
-- Preserve published 1.0.x releases, the pinned native-dependency mirror and original projects. Projects saved by 1.1 cannot be opened by 1.0.x.
+- Preserve published v1.0.x releases, the pinned native-dependency mirror and original projects. Projects saved by v1.1 cannot be opened by v1.0.x.
 - Sections join with hard cuts. Transitions, music-file import and additional audio mixing lanes remain later work.

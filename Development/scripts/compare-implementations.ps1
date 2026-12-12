@@ -37,7 +37,7 @@ foreach($editorComparisonName in @('csharp','rust')){
         bundleBytes=(Get-ChildItem -LiteralPath $editorComparisonDirectory -File -Recurse | Measure-Object Length -Sum).Sum
     }
 }
-if($editorComparisonApps.csharp.version -ne '1.0.4.0' -or $editorComparisonApps.rust.version -ne '1.1.0.0'){throw 'Expected the preserved C# 1.0.4 and Rust 1.1.0 artifacts.'}
+if($editorComparisonApps.csharp.version -ne '1.0.4.0' -or $editorComparisonApps.rust.version -ne '1.1.0.0'){throw 'Expected the preserved C# v1.0.4 and Rust v1.1.0 artifacts.'}
 $editorComparisonNative=@()
 foreach($editorComparisonFile in Get-ChildItem -LiteralPath (Join-Path $editorComparisonApps.rust.directory 'bin') -File){
     $editorComparisonOld=Join-Path $editorComparisonApps.csharp.directory ('bin/'+$editorComparisonFile.Name)

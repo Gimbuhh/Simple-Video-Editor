@@ -14,7 +14,7 @@ foreach ($editorRelative in $editorRequired) {
     if (!(Test-Path -LiteralPath (Join-Path $editorWorkspace $editorRelative) -PathType Leaf)) { throw "Missing repository file: $editorRelative" }
 }
 $editorChangelog = Get-Content -LiteralPath (Join-Path $editorWorkspace 'CHANGELOG.md') -Raw
-if ($editorChangelog -notmatch "(?m)^## $([regex]::Escape($editorVersion))\s") { throw 'The changelog must contain the application version.' }
+if ($editorChangelog -notmatch "(?m)^## v$([regex]::Escape($editorVersion))\s") { throw "The changelog must contain a heading for v$editorVersion." }
 $editorMarkdown = @(Get-Item -LiteralPath (Join-Path $editorWorkspace 'README.md'),(Join-Path $editorWorkspace 'CONTRIBUTING.md'),(Join-Path $editorWorkspace 'SECURITY.md'),(Join-Path $editorDevelopment 'README.md'))
 $editorMarkdown += Get-ChildItem -LiteralPath (Join-Path $editorWorkspace 'docs'),(Join-Path $editorWorkspace 'release-notes') -Filter '*.md' -File -Recurse
 foreach ($editorFile in $editorMarkdown) {

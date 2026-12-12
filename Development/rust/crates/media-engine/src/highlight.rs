@@ -1,4 +1,4 @@
-//! Local multi-modal highlight analysis for Simple Video Editor 1.2.
+//! Local multi-modal highlight analysis for Simple Video Editor v1.2.
 //!
 //! Uses the bundled FFmpeg tools and pure safe Rust signal processing:
 //! - Audio: 16 kHz mono PCM -> 10 Hz loudness, spectral flux, spectral flatness,

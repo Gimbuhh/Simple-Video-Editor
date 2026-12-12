@@ -1,6 +1,6 @@
 # User guide
 
-Simple Video Editor 1.2 edits local recordings non-destructively. Keep the executable, bin and docs folders together. The portable app needs no .NET runtime.
+Simple Video Editor v1.2 edits local recordings non-destructively. Keep the executable, bin and docs folders together. The portable app needs no .NET runtime.
 
 The empty workspace keeps only the essentials visible. Import starts the workflow; search, playback and timeline controls appear when useful. File contains New project, Open project, New tab, and Save as. Save stays in the toolbar, and the blue Export button stays at the top right. Export settings live in the Export tab of the right sidebar. The **…** menu (More options) contains Software preview, Clear generated cache, and Stream Deck setup…. Opening a menu keeps the video visible.
 
@@ -122,7 +122,7 @@ Existing output is replaced only after duration/color/full-decode verification. 
 
 ## Projects, recovery and cache
 
-Opening schema-1 projects preserves library order, repeated recordings, gaps and exact trims without rewriting the original. Save initially asks for a new filename; 1.0.x cannot read the new format. Projects with separated audio use schema 3, which earlier Rust candidates cannot open. Projects without separated audio retain schema 2. Keep the original project for rollback. Locate each missing recording when prompted; loading commits only after all replacements cover the saved cuts. Cancel leaves the current project open.
+Opening schema-1 projects preserves library order, repeated recordings, gaps and exact trims without rewriting the original. Save initially asks for a new filename; v1.0.x cannot read the new format. Projects with separated audio use schema 3, which earlier Rust candidates cannot open. Projects without separated audio retain schema 2. Keep the original project for rollback. Locate each missing recording when prompted; loading commits only after all replacements cover the saved cuts. Cancel leaves the current project open.
 
 Projects save stable identities, audio/framing/color choices and output settings. Atomic replacement protects the previous saved file if writing fails. Unsaved recovery sessions live under %LOCALAPPDATA%/SimpleVideoEditor/recovery, each with an independent exclusive lease. Recovery skips live windows and other active prompts. Closing/discarding affects only the current session; the legacy recovery file is recognized.
 
