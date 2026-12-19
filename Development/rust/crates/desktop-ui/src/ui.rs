@@ -2148,6 +2148,9 @@ impl eframe::App for EditorApp {
                     let _ = crate::startup::save_window_placement(path, placement);
                 }
                 self.close_approved = true;
+                // Leave the screen before the player and UI swap chains are
+                // released, so their teardown never flashes a bare window.
+                platform_windows::hide_window(self.owner);
                 self.cancel.store(true, Ordering::Release);
                 self.inbox_stop.store(true, Ordering::Release);
                 self.recovery.clear();

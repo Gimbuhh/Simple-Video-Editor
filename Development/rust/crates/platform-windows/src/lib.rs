@@ -67,15 +67,78 @@ pub struct VideoWindow {
     occlusion: std::cell::RefCell<Option<VideoOcclusion>>,
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
+/// Window procedure for the video child. It behaves like a plain STATIC
+/// control for input (mouse hits pass through to the parent UI) but paints
+/// black instead of the light system face color. That color used to show
+/// briefly whenever the renderer had no frame on screen, for example while
+/// the player shut down as the editor closed.
+unsafe extern "system" fn video_window_proc(
+    handle: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_NCHITTEST {
+        return HTTRANSPARENT as LRESULT;
+    }
+    // SAFETY: forwards the unchanged message for this live window.
+    unsafe { DefWindowProcW(handle, message, wparam, lparam) }
+}
+fn video_window_class() -> io::Result<&'static [u16]> {
+    static CLASS: std::sync::OnceLock<Result<Vec<u16>, i32>> = std::sync::OnceLock::new();
+    CLASS
+        .get_or_init(|| {
+            let name = wide(std::ffi::OsStr::new("SimpleVideoEditorVideo"));
+            // SAFETY: the class name and procedure live for the whole process;
+            // the stock brush is owned by Windows and never deleted.
+            let atom = unsafe {
+                let class = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    style: 0,
+                    lpfnWndProc: Some(video_window_proc),
+                    cbClsExtra: 0,
+                    cbWndExtra: 0,
+                    hInstance: GetModuleHandleW(std::ptr::null()),
+                    hIcon: 0,
+                    hCursor: 0,
+                    hbrBackground: windows_sys::Win32::Graphics::Gdi::GetStockObject(
+                        windows_sys::Win32::Graphics::Gdi::BLACK_BRUSH,
+                    ),
+                    lpszMenuName: std::ptr::null(),
+                    lpszClassName: name.as_ptr(),
+                    hIconSm: 0,
+                };
+                RegisterClassExW(&class)
+            };
+            if atom == 0 {
+                Err(io::Error::last_os_error().raw_os_error().unwrap_or(0))
+            } else {
+                Ok(name)
+            }
+        })
+        .as_ref()
+        .map(Vec::as_slice)
+        .map_err(|&code| io::Error::from_raw_os_error(code))
+}
+/// Hide a top-level window before its renderers are torn down. A visible
+/// window whose swap chains disappear first briefly shows its plain
+/// background, which looks like a white flash as the editor closes.
+pub fn hide_window(owner: isize) {
+    // SAFETY: `owner` is the live top-level HWND created by the UI host.
+    unsafe {
+        ShowWindow(owner, SW_HIDE);
+    }
+}
 impl VideoWindow {
     /// The owner must outlive this child. Destroy the player before this window.
     pub fn new(parent: isize) -> io::Result<Self> {
+        let class = video_window_class()?;
         // SAFETY: parent is the live UI HWND supplied by the window integration;
-        // STATIC is a registered Windows class; all strings are terminated.
+        // the class is registered for this process; all strings are terminated.
         let handle = unsafe {
             CreateWindowExW(
                 0,
-                wide(std::ffi::OsStr::new("STATIC")).as_ptr(),
+                class.as_ptr(),
                 std::ptr::null(),
                 WS_CHILD | WS_CLIPSIBLINGS,
                 0,
@@ -814,6 +877,31 @@ mod video_region_tests {
         assert!(video.visible_at(130, 100).unwrap());
         video.layout(10, 20, 800, 400, false);
         assert!(!video.visible_at(350, 150).unwrap());
+        // SAFETY: both windows are live and owned by this thread; the class
+        // brush is read only, and the hit test does not change any state.
+        unsafe {
+            // Pointer input still reaches the UI under the video, as with STATIC.
+            assert_eq!(
+                SendMessageW(video.handle(), WM_NCHITTEST, 0, 0),
+                HTTRANSPARENT as LRESULT
+            );
+            // Without a frame the child shows black, never the light face color.
+            assert_eq!(
+                GetClassLongPtrW(video.handle(), GCLP_HBRBACKGROUND) as isize,
+                windows_sys::Win32::Graphics::Gdi::GetStockObject(
+                    windows_sys::Win32::Graphics::Gdi::BLACK_BRUSH
+                )
+            );
+        }
+        // A second editor window reuses the registered class.
+        let second = VideoWindow::new(parent.0).unwrap();
+        drop(second);
+        // Closing hides the top-level window before its renderers go away.
+        // SAFETY: the parent is a live test-owned window on this thread.
+        unsafe { ShowWindow(parent.0, SW_SHOWNOACTIVATE) };
+        assert!(is_restored_visible(parent.0));
+        hide_window(parent.0);
+        assert!(!is_restored_visible(parent.0));
     }
 
     #[test]
