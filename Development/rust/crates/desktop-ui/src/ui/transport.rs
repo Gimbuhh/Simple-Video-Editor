@@ -678,10 +678,27 @@ impl EditorApp {
             }
             self.library_selected = Some(source);
         }
-        let adjustment = mapped
+        let mut adjustment = mapped
             .and_then(|(id, _, _)| self.editor.metadata().adjustments.get(&id))
             .cloned()
             .unwrap_or_default();
+        if !self.library_preview
+            && let Some((id, _, _)) = mapped
+        {
+            // Export replaces fades with the crossfade on that side; preview matches.
+            let clips = self.timeline().clips();
+            let adjustments = &self.editor.metadata().adjustments;
+            if let Some(index) = clips.iter().position(|c| c.id == id) {
+                if project_store::active_crossfade(clips, adjustments, index) > 0.0 {
+                    adjustment.video_fade_in = 0.0;
+                    adjustment.fade_in = 0.0;
+                }
+                if project_store::active_crossfade(clips, adjustments, index + 1) > 0.0 {
+                    adjustment.video_fade_out = 0.0;
+                    adjustment.fade_out = 0.0;
+                }
+            }
+        }
         let hdr_preview = self.hdr_preview
             && self.editor.metadata().output.profile == ColorProfile::Hdr10
             && !status.software

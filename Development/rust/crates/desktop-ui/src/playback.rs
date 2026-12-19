@@ -303,19 +303,24 @@ impl Playback {
                                         }
                                         player.set(
                                             "vf",
-                                            &if software {
-                                                tools.preview_mpv_filter(
-                                                    source,
-                                                    &next.adjustment,
-                                                    &output,
-                                                )
-                                            } else {
-                                                tools.native_preview_mpv_filter(
-                                                    source,
-                                                    &next.adjustment,
-                                                    &output,
-                                                )
-                                            },
+                                            &media_engine::with_preview_fades(
+                                                if software {
+                                                    tools.preview_mpv_filter(
+                                                        source,
+                                                        &next.adjustment,
+                                                        &output,
+                                                    )
+                                                } else {
+                                                    tools.native_preview_mpv_filter(
+                                                        source,
+                                                        &next.adjustment,
+                                                        &output,
+                                                    )
+                                                },
+                                                &next.adjustment,
+                                                next.start,
+                                                next.end,
+                                            ),
                                         )?;
                                         player.set(
                                             "start",
