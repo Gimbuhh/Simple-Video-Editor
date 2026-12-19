@@ -1,0 +1,6 @@
+{
+  "NsisVersion": "3.10",
+  "NsisUrl": "https://sourceforge.net/projects/nsis/files/NSIS%203/3.10/nsis-3.10.zip/download",
+  "NsisSha256": "FCDCE3229717A2A148E7CDA0AB5BDB667F39D8FB33EDE1DA8DABC336BD5AD110",
+  "NsisRoot": "nsis-3.10"
+}

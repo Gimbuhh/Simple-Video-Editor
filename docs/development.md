@@ -88,6 +88,17 @@ The workspace uses progressive disclosure: empty recordings hide search/add cont
 
 The build stages a complete bundle, checks version/native pins and licenses, then replaces only its chosen stopped App/App-* output. It refuses to overwrite a running editor. ZIP names derive from Cargo's application version. The current local Releases pair is replaced/pruned only after embedded version, layout and checksum checks pass; unrelated files remain untouched. Published release assets are never replaced.
 
+## Installer
+
+```powershell
+./Development/scripts/build-installer.ps1 -AppDirectory App-Updated
+./Development/scripts/test-installer.ps1
+```
+
+`build-installer.ps1` packages a verified portable bundle (default `App`) with NSIS 3.10. It downloads the pinned NSIS archive into `Development/.tools` once and checks its SHA-256 from `Development/scripts/installer-tools.json` before every build. The script in `Development/installer/simple-video-editor.nsi` installs per user (HKCU, `%LOCALAPPDATA%\Programs`, no administrator rights) or, after an elevated relaunch, for all users (HKLM, Program Files). The build generates the install list and a matching uninstall list from the bundle, so the uninstaller deletes only files setup installed and never runs `RMDir /r` on the install folder. Updates run the previous uninstaller silently first, so no stale files remain. Setup never closes a running editor; silent setup fails with exit code 5 instead. Open with registration uses the `SimpleVideoEditor.Video` and `SimpleVideoEditor.Project` ProgIDs, `OpenWithProgids`, `Applications\Simple Video Editor.exe`, App Paths and Default apps capabilities; it never changes the default app of a video type, and uninstall removes only setup's own values. The installer is not code-signed. `Releases/` keeps only the current installer pair beside the current ZIP pair, pruned after the replacement's name, checksum and version resource pass.
+
+`test-installer.ps1` installs silently into a temporary folder for the current user, checks files, registration and shortcuts, checks that an update refuses to replace a running editor and keeps files setup did not install, then uninstalls and checks that every registration is gone while another app's Open with entry, the user's files and the settings folder remain. Elevated, as in CI, it repeats this for all users; otherwise it checks that silent all-users setup exits with 740 without changing anything. It refuses to run on an account where Simple Video Editor is installed or registered.
+
 `build.ps1` is the single build entry point. `verify-rust-package.ps1` defaults to the current ZIP in `Releases` and tests the extracted executable from a relocated Unicode/space path, including absence of .NET, exact native pins, persistence/export/playback and optional desktop tests.
 
 After verifying a complete bundle, run `clean.ps1 -BuildTools` (or pass `-OutputName App-Updated` for that output) to remove reproducible compiler/vendor files, Rust targets and C# build leftovers. It preserves app bundles, releases, projects and verification reports. Superseded local candidates and relocated test bundles were removed after the rewrite; the current executable is in `App`. Compact reports, final desktop screenshots, projects, the original C# release ZIP and the optional frozen source oracle remain available. The oracle restores its source from Git when needed; it is not part of the application.

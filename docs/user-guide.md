@@ -1,6 +1,16 @@
 # User guide
 
-Simple Video Editor v1.2 edits local recordings non-destructively. Keep the executable, bin and docs folders together. The portable app needs no .NET runtime.
+Simple Video Editor v1.2 edits local recordings non-destructively. It needs no .NET runtime. Install it, or run the portable app with the executable, bin and docs folders kept together.
+
+## Installing
+
+Setup first asks who can use the editor. **Just me** installs to `%LOCALAPPDATA%\Programs\Simple Video Editor` without administrator rights; **Everyone on this PC** installs to Program Files after Windows asks for permission. You can change the folder on a later page. Optional components add Start menu and desktop shortcuts, list the editor under **Open with** for MP4, MKV, MOV, WebM, AVI and M4V files, and open `.sveproject` projects on double-click. Open with never changes a video type's default app; to make the editor the default, pick it under **Open with > Choose another app** and select **Always**. The editor also appears in **Settings > Apps > Default apps**.
+
+Running a newer (or the same) installer updates the installation in place and keeps your component choices. Setup never closes a running editor: save your work and close it, then choose Retry. The installer is not code-signed yet, so Windows SmartScreen may show *Windows protected your PC*; choose **More info**, then **Run anyway**.
+
+Uninstall from **Settings > Apps > Installed apps**. Uninstalling removes the editor, its shortcuts and its Open with and project registrations, and never touches your projects or recordings. Settings, window layout, unsaved project recovery and generated previews stay in `%LOCALAPPDATA%\SimpleVideoEditor` unless you tick them on the first uninstall page; portable copies of the editor share that folder.
+
+For scripted installs, `/S` installs silently for the current user. From an elevated prompt, add `/ALLUSERS` to install for everyone. `/D=<folder>` chooses the folder and must come last. `uninstall.exe /S` removes the editor silently and keeps settings, recovery data and previews.
 
 The empty workspace keeps only the essentials visible. Import starts the workflow; search, playback and timeline controls appear when useful. File contains New project, Open project, New tab, and Save as. Save stays in the toolbar, and the blue Export button stays at the top right. Export settings live in the Export tab of the right sidebar. The **…** menu (More options) contains Software preview, Clear generated cache, and Stream Deck setup…. Opening a menu keeps the video visible.
 

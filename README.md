@@ -1,16 +1,17 @@
 # Simple Video Editor
 
-A fast, portable Windows video editor for trimming, combining, and exporting local gameplay clips and recordings—without ever modifying your original files.
+A fast Windows video editor for trimming, combining, and exporting local gameplay clips and recordings, without ever modifying your original files.
 
 ![ARC Raiders gameplay open in Simple Video Editor v1.2.0 showing a suggested highlight selected on the timeline with filmstrip thumbnails, activity curve, audio waveform, and Trim inspector](docs/images/editor.png)
 
-No installer, no account, and no cloud uploads. Everything—including automatic highlight detection and hardware-accelerated export—runs 100% locally on your PC.
+Install it or run it portable. No account and no cloud uploads: everything, including automatic highlight detection and hardware-accelerated export, runs 100% locally on your PC.
 
 ## Getting started
 
-1. Download and extract the complete Windows x64 portable ZIP from the [latest release](https://github.com/Gimbuhh/Simple-Video-Editor/releases/latest).
-2. Keep the **bin** and **docs** folders beside **Simple Video Editor.exe** and launch it—no installer, .NET runtime, or separate FFmpeg install is needed.
-3. Saved Quick Clip shortcuts update automatically when you open a newer release.
+1. Download either the installer (`SimpleVideoEditor-<version>-win-x64-setup.exe`) or the portable ZIP from the [latest release](https://github.com/Gimbuhh/Simple-Video-Editor/releases/latest). No .NET runtime or separate FFmpeg install is needed.
+2. **Installer**: install for just you (no administrator rights) or for everyone on the PC. Setup can add Start menu and desktop shortcuts, list the editor under **Open with** for videos, and open `.sveproject` files on double-click. The installer is not code-signed yet, so Windows SmartScreen may warn: choose **More info**, then **Run anyway**. Uninstall from **Settings > Apps > Installed apps**.
+3. **Portable**: extract the complete ZIP, keep the **bin** and **docs** folders beside **Simple Video Editor.exe**, and launch it.
+4. Saved Quick Clip shortcuts update automatically when you open a newer release.
 
 ## Editing basics
 
