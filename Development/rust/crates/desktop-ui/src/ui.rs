@@ -1843,7 +1843,7 @@ impl eframe::App for EditorApp {
                     || self.incoming_tab_jobs > 0
                     || !self.startup_paths.is_empty())
             {
-                ctx.request_repaint_after(Duration::from_millis(100));
+                repaint_after(ctx, Duration::from_millis(100));
             }
         }
         self.events(ctx);
@@ -1959,13 +1959,14 @@ impl eframe::App for EditorApp {
                                 });
                             });
                     });
-                ctx.request_repaint_after(Duration::from_millis(
-                    if age < 0.22 || age > total - 0.36 {
+                repaint_after(
+                    ctx,
+                    Duration::from_millis(if age < 0.22 || age > total - 0.36 {
                         16
                     } else {
                         120
-                    },
-                ));
+                    }),
+                );
             }
         }
         if let Some((path, missing, mut replacements)) = self.relink.take() {
@@ -2226,9 +2227,24 @@ impl eframe::App for EditorApp {
             ctx.request_repaint();
         }
         if self.playing || self.settling.is_some() || self.stepping.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            // A running player wakes the UI with each new position (playback.rs), so this
+            // timer only drives gaps, seeks and frame steps; the slow fallback keeps two
+            // 60 Hz clocks out of step from redrawing about 120 times a second.
+            let player_clock = self.playing
+                && self.settling.is_none()
+                && self.stepping.is_none()
+                && (self.library_preview || self.timeline().source_at(self.playhead).is_some())
+                && self.playback.as_ref().is_some_and(|p| {
+                    let status = p.status();
+                    status.ready && !status.paused
+                });
+            repaint_after(
+                ctx,
+                Duration::from_millis(if player_clock { 50 } else { 16 }),
+            );
         } else if self.dirty() && (!self.busy || self.exporting) {
-            ctx.request_repaint_after(
+            repaint_after(
+                ctx,
                 Duration::from_secs(2).saturating_sub(self.recovery_tick.elapsed()),
             );
         }
@@ -2264,6 +2280,14 @@ impl Drop for EditorApp {
             self.recovery.clear();
         }
     }
+}
+
+/// Repaints `delay` after this frame. egui fires `request_repaint_after` one predicted frame
+/// (1/60 s) early, so a 16 ms request repainted at once and the editor redrew at the
+/// monitor's full refresh rate (360 frames a second on a 360 Hz display) during playback.
+pub(super) fn repaint_after(ctx: &egui::Context, delay: Duration) {
+    let predicted = Duration::try_from_secs_f32(ctx.input(|i| i.predicted_dt)).unwrap_or_default();
+    ctx.request_repaint_after(delay + predicted);
 }
 
 fn floating_rects(ctx: &egui::Context) -> Vec<Rect> {

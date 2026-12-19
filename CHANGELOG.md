@@ -12,6 +12,7 @@
 ### Fixed
 
 - **White flash on close** - The editor no longer flashes white while it closes.
+- **CPU use during playback** - The editor now redraws about 60 times a second while playing instead of at the monitor's refresh rate (and twice per new frame). Playing a 4K60 recording on a 360 Hz display uses about 15% of one CPU core instead of 54% with hardware preview, and about 92% instead of 127% with Software preview.
 
 ## v1.2.0 - 2026-12-06
 

@@ -368,7 +368,7 @@ impl EditorApp {
             if now >= deadline {
                 self.clear_message();
             } else {
-                ctx.request_repaint_after(deadline.saturating_duration_since(now));
+                repaint_after(ctx, deadline.saturating_duration_since(now));
             }
         }
         let audio_warning = self

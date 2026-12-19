@@ -13,8 +13,11 @@
     logical core), working set, private commit, dedicated and shared GPU
     memory (Windows "GPU Process Memory" counters), handle and thread counts.
 
-    Scope: process-only, idle (paused) states at the default window size.
-    Child processes, export speed and physical display latency are excluded.
+    Scope: process-only, at the default window size. The empty and *-preview
+    cases are idle (paused). The *-playing cases start timeline playback with
+    Space, posted to the editor's own window, and need a recording of at least
+    30 seconds; they also record GPU engine utilization. Child processes,
+    export speed and physical display latency are excluded.
     OS file cache and system load are uncontrolled. Works in Windows
     PowerShell 5.1 and PowerShell 7.
 #>
@@ -27,6 +30,7 @@ param(
     [ValidateRange(1, 9)][int]$Samples = 3,
     [ValidateRange(5, 60)][int]$SettleSeconds = 10,
     [ValidateRange(3, 30)][int]$MeasureSeconds = 6,
+    [ValidateSet('empty', 'native-preview', 'software-preview', 'native-playing', 'software-playing')]
     [string[]]$Cases = @('empty', 'native-preview', 'software-preview')
 )
 $ErrorActionPreference = 'Stop'
@@ -39,6 +43,12 @@ public static class EditorMeasureWindow {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Bounds bounds);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    // Space down and up, with its scan code, posted to one window only.
+    public static void PressSpace(IntPtr window) {
+        PostMessage(window, 0x0100, (IntPtr)0x20, (IntPtr)0x00390001);
+        PostMessage(window, 0x0101, (IntPtr)0x20, (IntPtr)unchecked((int)0xC0390001));
+    }
 }
 '@
 $root = Join-Path $editorDevelopment ('artifacts/build-comparison/' + [guid]::NewGuid().ToString('N'))
@@ -62,7 +72,7 @@ foreach ($entry in @(@($BaselineLabel, $BaselineApp), @($CandidateLabel, $Candid
     apps = $apps; source = $Source; sourceSha256 = $sourceHash; cases = $Cases
     cpu = @(Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors)
     gpu = @(Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion)
-    scope = 'Process-only idle resources after settling, at the default window size; ordinary filename startup; excludes child processes, export speed and display latency; uncontrolled OS cache and system load.'
+    scope = 'Process-only resources after settling, at the default window size; idle cases are paused, playing cases play the timeline after a posted Space key; ordinary filename startup; excludes child processes, export speed and display latency; uncontrolled OS cache and system load.'
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root 'environment.json') -Encoding utf8
 
 function Get-GpuMemory([int]$ProcessId) {
@@ -73,6 +83,19 @@ function Get-GpuMemory([int]$ProcessId) {
             Where-Object { $_.InstanceName -like "pid_$($ProcessId)_*" }
         $result.dedicated = ($samples | Where-Object { $_.Path -like '*dedicated usage' } | Measure-Object CookedValue -Sum).Sum
         $result.shared = ($samples | Where-Object { $_.Path -like '*shared usage' } | Measure-Object CookedValue -Sum).Sum
+    } catch { }
+    $result
+}
+
+function Get-GpuEngines([int]$ProcessId) {
+    # Utilization per engine type (3D, VideoDecode, Copy, ...), summed over this process.
+    $result = @{}
+    try {
+        foreach ($sample in (Get-Counter -Counter '\GPU Engine(*)\Utilization Percentage' -ErrorAction Stop).CounterSamples) {
+            if ($sample.InstanceName -like "pid_$($ProcessId)_*" -and $sample.InstanceName -match 'engtype_(.+)$') {
+                $result[$Matches[1]] = [double]$result[$Matches[1]] + $sample.CookedValue
+            }
+        }
     } catch { }
     $result
 }
@@ -88,13 +111,14 @@ foreach ($sample in 1..$Samples) {
         New-Item -ItemType Directory -Path $run -Force | Out-Null
         $project = Join-Path $run 'measure-project.sveproject'
         $document = @{ Version = 1; Sources = @(); Clips = @() }
+        $playing = $item.case -like '*-playing'
         if ($item.case -ne 'empty') {
             $document.Sources = @($Source)
-            $document.Clips = @(@{ Path = $Source; Start = 0.5; End = 2.5; TimelineStart = 0.0 })
+            $document.Clips = @(@{ Path = $Source; Start = $(if ($playing) { 0.0 } else { 0.5 }); End = $(if ($playing) { 29.5 } else { 2.5 }); TimelineStart = 0.0 })
         }
         $document | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $project -Encoding utf8
         $arguments = '"' + $project + '"'
-        if ($item.case -eq 'software-preview') { $arguments += ' --software-preview' }
+        if ($item.case -like 'software-*') { $arguments += ' --software-preview' }
         $info = New-Object Diagnostics.ProcessStartInfo
         $info.FileName = $app.exe
         $info.Arguments = $arguments
@@ -122,14 +146,20 @@ foreach ($sample in 1..$Samples) {
             if ($process.HasExited) { throw 'Measured process exited before sampling.' }
             $window = $process.MainWindowHandle
             if (![EditorMeasureWindow]::IsWindowVisible($window) -or [EditorMeasureWindow]::IsIconic($window)) { throw 'Window was hidden or minimized; sample excluded.' }
+            if ($playing) {
+                [EditorMeasureWindow]::PressSpace($window)
+                Start-Sleep -Seconds 1
+            }
             $cpuStart = $process.TotalProcessorTime.TotalMilliseconds
             $measure = [Diagnostics.Stopwatch]::StartNew()
             $memory = @()
+            $engines = @()
             foreach ($tick in 1..$MeasureSeconds) {
                 Start-Sleep -Seconds 1
                 $process.Refresh()
                 if ($process.HasExited) { throw 'Measured process exited during sampling.' }
                 $gpu = Get-GpuMemory $process.Id
+                if ($playing) { $engines += , (Get-GpuEngines $process.Id) }
                 $memory += @{
                     privateBytes = $process.PrivateMemorySize64; workingSet = $process.WorkingSet64
                     gpuDedicated = $gpu.dedicated; gpuShared = $gpu.shared
@@ -137,6 +167,8 @@ foreach ($sample in 1..$Samples) {
                 }
             }
             $measure.Stop()
+            # The clip plays for 29.5 s from the Space key; later samples would include the stop.
+            if ($playing -and $measure.Elapsed.TotalSeconds -gt 26) { throw 'Playing sample outlasted the clip; lower -MeasureSeconds.' }
             $cpu = $process.TotalProcessorTime.TotalMilliseconds - $cpuStart
             $bounds = New-Object EditorMeasureWindow+Bounds
             $hasBounds = [EditorMeasureWindow]::GetClientRect($window, [ref]$bounds)
@@ -148,6 +180,7 @@ foreach ($sample in 1..$Samples) {
                 privateBytes = & $average 'privateBytes'; workingSet = & $average 'workingSet'
                 gpuDedicatedBytes = & $average 'gpuDedicated'; gpuSharedBytes = & $average 'gpuShared'
                 handles = & $average 'handles'; threads = & $average 'threads'
+                gpuEngines = $(if ($engines.Count) { $total = @{}; foreach ($e in $engines) { foreach ($k in $e.Keys) { $total[$k] = [double]$total[$k] + $e[$k] / $engines.Count } }; $total } else { @{} })
                 clientSize = $(if ($hasBounds) { @(($bounds.Right - $bounds.Left), ($bounds.Bottom - $bounds.Top)) } else { @() })
             }
             if (!$process.CloseMainWindow()) { throw 'Owned window could not be closed normally.' }
