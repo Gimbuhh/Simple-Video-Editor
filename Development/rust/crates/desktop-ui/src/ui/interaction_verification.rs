@@ -1365,7 +1365,57 @@ impl EditorApp {
                             );
                         }
                         test.checks.push("Preview modes switch and restore through real input without changing the project".into());
-                        test.phase = VerifyPhase::TimelineTabFocus;
+                        test.phase = VerifyPhase::OpenWithMenuPress;
+                    }
+                    VerifyPhase::OpenWithMenuPress => {
+                        test.pointer(self.controls["more-options"].center(), Some(true));
+                        test.phase = VerifyPhase::OpenWithMenuRelease;
+                    }
+                    VerifyPhase::OpenWithMenuRelease => {
+                        test.pointer(self.controls["more-options"].center(), Some(false));
+                        test.phase = VerifyPhase::OpenWithItemPress;
+                    }
+                    VerifyPhase::OpenWithItemPress if self.controls.contains_key("open-with") => {
+                        test.pointer(self.controls["open-with"].center(), Some(true));
+                        test.phase = VerifyPhase::OpenWithItemRelease;
+                    }
+                    VerifyPhase::OpenWithItemRelease => {
+                        test.pointer(self.controls["open-with"].center(), Some(false));
+                        test.phase = VerifyPhase::OpenWithVerify;
+                    }
+                    // The menu closes on the frame after the click.
+                    VerifyPhase::OpenWithVerify if !self.controls.contains_key("open-with") => {
+                        use platform_windows::OpenWithState;
+                        let state = self.open_with.state(&std::env::current_exe()?);
+                        if !test.open_with_added {
+                            if state != OpenWithState::ThisCopy {
+                                return Err(format!(
+                                    "Add to \"Open with\" did not register this copy: {state:?} {}",
+                                    self.message
+                                )
+                                .into());
+                            }
+                            test.open_with_added = true;
+                            test.phase = VerifyPhase::OpenWithMenuPress;
+                        } else {
+                            if state != OpenWithState::Off {
+                                return Err(format!(
+                                    "Remove from \"Open with\" left a registration: {state:?} {}",
+                                    self.message
+                                )
+                                .into());
+                            }
+                            // Delete the private registry tree now rather than at exit.
+                            drop(std::mem::replace(
+                                &mut self.open_with,
+                                platform_windows::OpenWithRegistry::sandbox(&format!(
+                                    "verify-{}-unused",
+                                    std::process::id()
+                                )),
+                            ));
+                            test.checks.push("More options adds this copy to Open with and removes it again, in a private registry tree".into());
+                            test.phase = VerifyPhase::TimelineTabFocus;
+                        }
                     }
                     VerifyPhase::TimelineTabFocus => {
                         if self.timeline_focus.is_some() {

@@ -8,6 +8,7 @@ impl EditorApp {
             "file-save-as",
             "software-preview",
             "clear-cache",
+            "open-with",
             "export-settings",
         ] {
             self.controls.remove(key);
@@ -463,6 +464,7 @@ impl EditorApp {
                 .inner
                 .on_hover_text("Remove temporary thumbnails and waveforms to free disk space. Recordings and projects stay untouched.");
             self.controls.insert("clear-cache", cache.rect);
+            self.open_with_item(ui);
             if cache.clicked()
                 && let Some(tools) = self.tools.clone()
             {
@@ -496,5 +498,51 @@ impl EditorApp {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "More options")
         });
         self.controls.insert("more-options", menu.rect);
+    }
+
+    /// Adds or removes this copy in the Windows "Open with" menu. Setup manages installed copies.
+    fn open_with_item(&mut self, ui: &mut egui::Ui) {
+        use platform_windows::OpenWithState;
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let state = self.open_with.state(&exe);
+        let (label, hint) = match &state {
+            OpenWithState::Installed => return,
+            OpenWithState::Off => (
+                "Add to \"Open with\"",
+                "List this editor under \"Open with\" for MP4, MKV, MOV, WebM, AVI and M4V videos, and open .sveproject files with it. Default apps stay unchanged.".to_owned(),
+            ),
+            OpenWithState::ThisCopy => (
+                "Remove from \"Open with\"",
+                "Remove this editor from \"Open with\". Your files and default apps stay unchanged.".to_owned(),
+            ),
+            OpenWithState::OtherCopy(path) => (
+                "Use this copy for \"Open with\"",
+                format!("\"Open with\" currently starts {}.", path.display()),
+            ),
+        };
+        let item = ui
+            .add_enabled_ui(!self.busy, |ui| theme::menu_item(ui, label))
+            .inner
+            .on_hover_text(hint);
+        self.controls.insert("open-with", item.rect);
+        if item.clicked() {
+            let removing = state == OpenWithState::ThisCopy;
+            let result = if removing {
+                self.open_with.unregister()
+            } else {
+                self.open_with.register(&exe)
+            };
+            match result {
+                Ok(()) if removing => self.set_transient_message("Removed from \"Open with\"", 3.5),
+                Ok(()) => self.set_transient_message(
+                    "Added to \"Open with\" for videos and .sveproject files",
+                    3.5,
+                ),
+                Err(error) => self.fail(format!("\"Open with\" could not be updated: {error}")),
+            }
+            ui.close();
+        }
     }
 }

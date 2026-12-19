@@ -147,6 +147,8 @@ pub struct EditorApp {
     /// timeline start and length, so player time maps back to the timeline.
     transition_request: Option<(u64, f64, f64)>,
     transition_notice: bool,
+    /// Per-user Open with registration; a private registry tree during verification.
+    pub(super) open_with: platform_windows::OpenWithRegistry,
     recovery: Arc<Recovery>,
     recovery_saved: Option<SavedProject>,
     recovery_tick: Instant,
@@ -212,6 +214,16 @@ impl EditorApp {
         let video = platform_windows::VideoWindow::new(owner)?;
         theme::configure(&cc.egui_ctx);
         let verification = crate::verification::Verification::arguments(&launch);
+        let open_with = if verification.is_some() {
+            platform_windows::OpenWithRegistry::sandbox(&format!("verify-{}", std::process::id()))
+        } else {
+            let registry = platform_windows::OpenWithRegistry::current_user();
+            // A portable copy that was moved keeps Open with working from its new folder.
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = registry.follow_moved_copy(&exe);
+            }
+            registry
+        };
         let data = if let Some(test) = &verification {
             test.directory.join("data")
         } else {
@@ -341,6 +353,7 @@ impl EditorApp {
             transitions: Default::default(),
             transition_request: None,
             transition_notice: false,
+            open_with,
             recovery,
             recovery_saved: None,
             recovery_tick: Instant::now(),

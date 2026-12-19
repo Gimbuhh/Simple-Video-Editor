@@ -293,6 +293,11 @@ pub enum VerifyPhase {
     SoftwarePreviewDisablePress,
     SoftwarePreviewDisableRelease,
     SoftwarePreviewDisableVerify,
+    OpenWithMenuPress,
+    OpenWithMenuRelease,
+    OpenWithItemPress,
+    OpenWithItemRelease,
+    OpenWithVerify,
     TimelineTabFocus,
     TimelineEnterSelect,
     SectionMenuOverlayWait,
@@ -408,6 +413,7 @@ pub struct Verification {
     pub audio_recovery: bool,
     pub track_display: bool,
     pub crossfade_started: Option<Instant>,
+    pub open_with_added: bool,
 }
 impl Verification {
     pub fn arguments(launch: &crate::startup::LaunchOptions) -> Option<Self> {
@@ -475,6 +481,7 @@ impl Verification {
             audio_click_project: None,
             audio_gain: 0.0,
             crossfade_started: None,
+            open_with_added: false,
             launch_files,
             launch_paths: launch.paths.clone(),
             launch_add_to_timeline: launch.add_to_timeline,

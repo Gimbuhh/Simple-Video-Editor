@@ -120,7 +120,7 @@ $editorElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.Wind
 $editorCurrentUser = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64)
 $editorMachine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
 foreach ($editorRoot in @($editorCurrentUser, $editorMachine)) {
-    if ((Test-RegistryKey $editorRoot $editorUninstallKey) -or (Test-RegistryKey $editorRoot "$editorClasses\Applications\$editorExeName") -or (Test-RegistryKey $editorRoot "$editorClasses\SimpleVideoEditor.Video")) {
+    if ((Test-RegistryKey $editorRoot $editorUninstallKey) -or (Test-RegistryKey $editorRoot "$editorClasses\Applications\$editorExeName") -or (Test-RegistryKey $editorRoot "$editorClasses\SimpleVideoEditor.Video") -or (Test-RegistryKey $editorRoot 'Software\SimpleVideoEditor')) {
         throw "Simple Video Editor is installed or registered in $($editorRoot.Name). Run this check on a PC or account without it."
     }
 }

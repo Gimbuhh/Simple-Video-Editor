@@ -262,7 +262,7 @@ Function ScopeShow
   ${EndIf}
   ${NSD_CreateRadioButton} 0 0 100% 12u "Just &me (recommended, no administrator rights needed)"
   Pop $RadioMe
-  ${NSD_CreateLabel} 12u 14u 95% 20u "Installs to your user folder. Shortcuts and the Open with entries appear for you only."
+  ${NSD_CreateLabel} 12u 14u 95% 20u "Installs to your user folder. Shortcuts and the $\"Open with$\" entries appear for you only."
   Pop $R0
   ${NSD_CreateRadioButton} 0 40u 100% 12u "&Everyone on this PC (requires administrator rights)"
   Pop $RadioAll
@@ -342,6 +342,8 @@ FunctionEnd
 !macroend
 
 Function RegisterApplication
+  ; Setup takes over from a portable copy registered in the editor (open_with.rs).
+  DeleteRegValue HKCU "${APP_KEY}" "PortableOpenWith"
   WriteRegStr SHCTX "${APPLICATION_KEY}" "FriendlyAppName" "${APP_NAME}"
   !insertmacro WriteOpenCommand "${APPLICATION_KEY}"
   WriteRegStr SHCTX "${CAPABILITIES_KEY}" "ApplicationName" "${APP_NAME}"
@@ -441,7 +443,7 @@ Section /o "Desktop shortcut" SecDesktop
   CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
 SectionEnd
 
-Section "Open with menu for videos" SecOpenWith
+Section "$\"Open with$\" menu for videos" SecOpenWith
   Call RegisterVideos
 SectionEnd
 
@@ -484,7 +486,7 @@ FunctionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "The editor with its media tools and documentation."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStartMenu} "Adds ${APP_NAME} to the Start menu."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Adds a ${APP_NAME} shortcut to the desktop."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecOpenWith} "Lists the editor under Open with for MP4, MKV, MOV, WebM, AVI and M4V. Default apps stay unchanged."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecOpenWith} "Lists the editor under $\"Open with$\" for MP4, MKV, MOV, WebM, AVI and M4V. Default apps stay unchanged."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecProjects} "Opens .sveproject files in the editor when you double-click them."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 

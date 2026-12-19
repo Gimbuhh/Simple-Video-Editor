@@ -7,6 +7,7 @@
 - **Video fades and crossfades** - Each video section can fade in from black, fade out to black, or crossfade from the previous section, from the new **Fades** card in the Video tab. Crossfades are centered on the cut, keep the timeline length and every position, and carry linked audio across. Preview plays a background render of each crossfade.
 
 - **Installer** - A Windows installer is now offered beside the portable ZIP. It installs for just you without administrator rights or for everyone on the PC, adds optional Start menu and desktop shortcuts, lists the editor under **Open with** for MP4, MKV, MOV, WebM, AVI and M4V files without changing their default app, and opens `.sveproject` projects on double-click. Updates keep your choices and never close a running editor. Uninstalling keeps your projects, recordings and, unless you choose otherwise, your settings and recovery data. The installer is not code-signed yet.
+- **Open with for the portable app** - **… > Add to "Open with"** lists a portable copy under **Open with** for the same video types and opens `.sveproject` files with it, for your account only. It follows the copy when you move its folder, and **Remove from "Open with"** undoes it.
 
 ### Fixed
 
