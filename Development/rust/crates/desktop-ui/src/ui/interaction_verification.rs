@@ -439,6 +439,113 @@ impl EditorApp {
                         }
                         test.checks
                             .push("Atomic save, media re-probe and exact project roundtrip".into());
+                        // The split made two touching sections: crossfade them.
+                        let clips = self.editor.timeline().clips().to_vec();
+                        let mut metadata = self.editor.metadata().clone();
+                        metadata
+                            .adjustments
+                            .entry(clips[1].id)
+                            .or_default()
+                            .crossfade_in =
+                            (clips[0].duration().min(clips[1].duration()) * 0.5).min(1.0);
+                        self.metadata(metadata);
+                        let stored = self
+                            .editor
+                            .metadata()
+                            .adjustments
+                            .get(&clips[1].id)
+                            .is_some_and(|a| a.crossfade_in > 0.0);
+                        if !stored {
+                            return Err(format!(
+                                "The crossfade setting was not applied: {}",
+                                self.message
+                            )
+                            .into());
+                        }
+                        test.crossfade_started = Some(Instant::now());
+                        test.phase = VerifyPhase::CrossfadeRender;
+                    }
+                    VerifyPhase::CrossfadeRender => {
+                        if let Some(error) = &self.transitions.last_error {
+                            return Err(format!("Crossfade preview failed: {error}").into());
+                        }
+                        let windows = self.transitions.windows();
+                        let waited = test
+                            .crossfade_started
+                            .map_or(Duration::ZERO, |t| t.elapsed());
+                        let Some(&(start, duration, ready)) = windows.first() else {
+                            if waited > Duration::from_secs(5) {
+                                return Err(
+                                    "A crossfade between touching sections has no window".into()
+                                );
+                            }
+                            ctx.request_repaint();
+                            return Ok(());
+                        };
+                        if ready {
+                            test.checks.push(
+                                "Crossfade preview renders in the background with the export graph"
+                                    .into(),
+                            );
+                            self.seek(start + duration / 2.0);
+                            test.phase = VerifyPhase::CrossfadePlay;
+                        } else if waited > Duration::from_secs(30) {
+                            return Err("Crossfade preview did not render within 30 s".into());
+                        } else {
+                            ctx.request_repaint();
+                        }
+                    }
+                    VerifyPhase::CrossfadePlay
+                        if self.playback.as_ref().is_some_and(|p| {
+                            let status = p.status();
+                            status.ready
+                                && status.generation == self.generation
+                                && (!status.software || status.frame.is_some())
+                        }) =>
+                    {
+                        let status = self.playback.as_ref().unwrap().status();
+                        if !status
+                            .content_key
+                            .as_deref()
+                            .is_some_and(|key| key.starts_with("crossfade|"))
+                        {
+                            return Err("Preview inside a crossfade did not play its render".into());
+                        }
+                        if self.message == super::transport::TRANSITION_NOTICE {
+                            return Err(
+                                "The crossfade notice stayed after its preview was ready".into()
+                            );
+                        }
+                        let (start, duration, _) = self.transitions.windows()[0];
+                        if !(start..start + duration).contains(&self.playhead) {
+                            return Err(
+                                "Crossfade preview moved the playhead out of its span".into()
+                            );
+                        }
+                        test.checks.push(
+                            "Preview plays the rendered crossfade over its span of the timeline"
+                                .into(),
+                        );
+                        test.key(egui::Key::Z, true);
+                        test.phase = VerifyPhase::CrossfadeUndoVerify;
+                    }
+                    VerifyPhase::CrossfadeUndoVerify => {
+                        if self
+                            .editor
+                            .metadata()
+                            .adjustments
+                            .values()
+                            .any(|a| a.crossfade_in > 0.0)
+                        {
+                            return Err("Undo did not remove the crossfade".into());
+                        }
+                        if !self.transitions.windows().is_empty() {
+                            // The preview follows the project on its next frame.
+                            ctx.request_repaint();
+                            return Ok(());
+                        }
+                        test.checks
+                            .push("Undo removes the crossfade and its preview".into());
                         self.settings = true;
                         test.phase = VerifyPhase::RapidSeek(0);
                     }
@@ -674,6 +781,12 @@ impl EditorApp {
                     VerifyPhase::RulerOutsidePress if !self.playing => {
                         // Capture the ruler inside its fitted viewport before
                         // dragging beyond the end, where a new press cannot hit it.
+                        // Status messages can move the ruler, so read it again.
+                        let ruler = *self
+                            .controls
+                            .get("ruler")
+                            .ok_or("Missing ruler input surface")?;
+                        test.anchor = Some(Pos2::new(ruler.left(), ruler.center().y));
                         test.pointer(
                             test.anchor.unwrap()
                                 + Vec2::new(
@@ -697,9 +810,12 @@ impl EditorApp {
                     }
                     VerifyPhase::RulerOutsideVerify => {
                         if (self.playhead - self.preview_duration()).abs() > 1e-6 {
-                            return Err(
-                                "Held outside ruler did not clamp to the sequence end".into()
-                            );
+                            return Err(format!(
+                                "Held outside ruler did not clamp to the sequence end ({:.6} of {:.6})",
+                                self.playhead,
+                                self.preview_duration()
+                            )
+                            .into());
                         }
                         test.pointer(
                             test.anchor.unwrap()

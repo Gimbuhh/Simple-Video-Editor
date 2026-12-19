@@ -59,6 +59,7 @@ impl Tools {
             ("thumbnails", "bmp"),
             ("waveforms", "peaks"),
             ("highlights", "json"),
+            ("transitions", "mkv"),
         ] {
             let directory = self.cache.join(kind);
             unlinked(&directory)?;

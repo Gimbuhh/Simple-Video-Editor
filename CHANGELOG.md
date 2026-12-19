@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Video fades and crossfades** - Each video section can fade in from black, fade out to black, or crossfade from the previous section, from the new **Fades** card in the Video tab. Crossfades are centered on the cut, keep the timeline length and every position, and carry linked audio across. Preview plays a background render of each crossfade.
+
+### Fixed
+
+- **White flash on close** - The editor no longer flashes white while it closes.
+
 ## v1.2.0 - 2026-12-06
 
 A feature and visual update introducing local Suggested highlight trimming, separate clip export, a one-button Stream Deck and Shadowplay workflow with multi-tab clips, and the obsidian Studio Craft workspace.

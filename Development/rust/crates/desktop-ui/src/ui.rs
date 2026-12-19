@@ -15,6 +15,7 @@ mod tabs;
 mod theme;
 mod thumbnails;
 mod timeline;
+mod transitions;
 mod transport;
 use crate::playback::{Playback, Request};
 use editor_core::{Clip, ClipId, Command, Editor, SourceId, Timeline};
@@ -141,6 +142,11 @@ pub struct EditorApp {
     waveforms: BTreeMap<SourceId, Arc<Vec<f32>>>,
     thumbnails: BTreeMap<SourceId, egui::TextureHandle>,
     timeline_thumbnails: Option<thumbnails::TimelineThumbnails>,
+    transitions: transitions::TransitionPreviews,
+    /// The request generation that plays a crossfade preview, with its
+    /// timeline start and length, so player time maps back to the timeline.
+    transition_request: Option<(u64, f64, f64)>,
+    transition_notice: bool,
     recovery: Arc<Recovery>,
     recovery_saved: Option<SavedProject>,
     recovery_tick: Instant,
@@ -332,6 +338,9 @@ impl EditorApp {
             waveforms: BTreeMap::new(),
             thumbnails: BTreeMap::new(),
             timeline_thumbnails: None,
+            transitions: Default::default(),
+            transition_request: None,
+            transition_notice: false,
             recovery,
             recovery_saved: None,
             recovery_tick: Instant::now(),
@@ -658,7 +667,10 @@ impl EditorApp {
         self.editor.metadata_mut().view = view;
         metadata.view = view;
         let previous_sources = self.interpreted_sources();
+        // The schema version follows the new settings, so the first fade or
+        // separated audio item is validated as the newer format it needs.
         let document = SavedProject {
+            version: metadata.schema_version(),
             metadata: metadata.clone(),
             ..SavedProject::capture(&self.editor)
         };

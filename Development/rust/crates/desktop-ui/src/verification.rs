@@ -217,6 +217,9 @@ pub enum VerifyPhase {
     InitialPlaybackReady,
     CaptureHold,
     SplitVerify,
+    CrossfadeRender,
+    CrossfadePlay,
+    CrossfadeUndoVerify,
     UndoVerify,
     RedoVerifyAndRoundtrip,
     RapidSeek(usize),
@@ -404,6 +407,7 @@ pub struct Verification {
     pub fail_native: bool,
     pub audio_recovery: bool,
     pub track_display: bool,
+    pub crossfade_started: Option<Instant>,
 }
 impl Verification {
     pub fn arguments(launch: &crate::startup::LaunchOptions) -> Option<Self> {
@@ -470,6 +474,7 @@ impl Verification {
             audio_original: None,
             audio_click_project: None,
             audio_gain: 0.0,
+            crossfade_started: None,
             launch_files,
             launch_paths: launch.paths.clone(),
             launch_add_to_timeline: launch.add_to_timeline,

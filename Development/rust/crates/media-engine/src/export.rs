@@ -96,6 +96,175 @@ pub fn segments(document: &SavedProject) -> Result<Vec<Segment>> {
     }
     Ok(result)
 }
+/// Where a crossfade sits on the timeline, in seconds, as export renders it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransitionWindow {
+    pub transition: Transition,
+    pub start: f64,
+    pub duration: f64,
+    pub frames: u64,
+}
+pub fn transition_windows(document: &SavedProject) -> Result<Vec<TransitionWindow>> {
+    if !document
+        .metadata
+        .adjustments
+        .values()
+        .any(|a| a.crossfade_in > 0.0)
+    {
+        return Ok(Vec::new());
+    }
+    let fps = document.metadata.output.rate.fps();
+    let mut frames = 0_u64;
+    let mut windows = Vec::new();
+    for part in segments(document)? {
+        if let Some(transition) = part.transition {
+            windows.push(TransitionWindow {
+                transition,
+                start: frames as f64 / fps,
+                duration: part.duration,
+                frames: part.frames,
+            });
+        }
+        frames += part.frames;
+    }
+    Ok(windows)
+}
+/// Size of crossfade preview renders: the export aspect, at most 1280x720.
+pub fn transition_preview_output(output: &OutputSettings) -> OutputSettings {
+    let scale = (1280.0 / f64::from(output.width))
+        .min(720.0 / f64::from(output.height))
+        .min(1.0);
+    let even = |value: u32| ((f64::from(value) * scale / 2.0).round() as u32).max(1) * 2;
+    OutputSettings {
+        width: even(output.width),
+        height: even(output.height),
+        rate: output.rate,
+        profile: ColorProfile::Sdr,
+        codec: Codec::H264,
+        quality: 20,
+        gpu: false,
+    }
+}
+impl Tools {
+    /// Render (or reuse) a short SDR preview of one crossfade with the same
+    /// graph export uses. Every frame is a keyframe so seeks and frame steps
+    /// inside it are exact. The file lives in the generated preview cache.
+    pub fn transition_preview(
+        &self,
+        document: &SavedProject,
+        window: &TransitionWindow,
+        cancel: &Cancel,
+    ) -> Result<MediaSource> {
+        let mut preview = document.clone();
+        preview.metadata.output = transition_preview_output(&document.metadata.output);
+        let output = preview.metadata.output.clone();
+        let transition = window.transition;
+        let mut identity = String::from("transition-v1");
+        for index in [transition.from, transition.to] {
+            let clip = &document.clips[index];
+            let source = document
+                .metadata
+                .sources
+                .iter()
+                .find(|s| s.id == clip.source)
+                .ok_or("Missing source")?;
+            identity.push_str(&format!(
+                "|{}|{:?}|{:?}|{:?}|{:?}",
+                self.cache_key(source)?,
+                document.metadata.interpretations.get(&clip.source),
+                (clip.source_in, clip.source_out),
+                document.metadata.adjustments.get(&clip.id),
+                source.audio
+            ));
+        }
+        identity.push_str(&format!("|{output:?}|{transition:?}|{}", window.frames));
+        let key = format!("{:x}", Sha256::digest(identity.as_bytes()));
+        let path = self
+            .cache_directory("transitions")?
+            .join(format!("{key}.mkv"));
+        let source = MediaSource {
+            id: SourceId(u64::MAX - 1),
+            path: path.to_string_lossy().into_owned(),
+            duration: window.duration,
+            width: output.width,
+            height: output.height,
+            display_width: f64::from(output.width),
+            display_height: f64::from(output.height),
+            rotation: 0.0,
+            sample_aspect_ratio: 1.0,
+            rate: output.rate,
+            codec: "h264".into(),
+            video_stream: 0,
+            audio: vec![project_store::AudioStream {
+                index: 1,
+                label: "Crossfade".into(),
+                channels: 2,
+            }],
+            transfer: "bt709".into(),
+            primaries: "bt709".into(),
+            matrix: "bt709".into(),
+            range: "tv".into(),
+            pixel_format: "yuv420p".into(),
+            chroma_location: String::new(),
+        };
+        if path.is_file() {
+            return Ok(source);
+        }
+        let fps = output.rate.fps();
+        let segment = Segment {
+            clip: None,
+            frames: window.frames,
+            duration: window.frames as f64 / fps,
+            head_frames: 0,
+            tail_frames: 0,
+            transition: Some(transition),
+        };
+        let mut args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+            .map(str::to_owned)
+            .to_vec();
+        self.transition_arguments(&preview, &segment, transition, &mut args)?;
+        args.extend(
+            [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "20",
+                "-g",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-colorspace",
+                "bt709",
+                "-color_range",
+                "tv",
+                "-c:a",
+                "pcm_s16le",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-f",
+                "matroska",
+            ]
+            .map(str::to_owned),
+        );
+        let temporary = path.with_extension(format!("{}.tmp", unique_id()));
+        args.push(temporary.to_string_lossy().into_owned());
+        let result = run(&self.ffmpeg, &args, cancel, |_| {})
+            .and_then(|_| check_cancel(cancel))
+            .and_then(|()| Ok(platform_windows::replace_file(&temporary, &path)?));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result.map(|()| source)
+    }
+}
 /// Video fade filters for one clip part, relative to the part's first frame.
 /// A crossfade replaces the fade on the side where it sits.
 pub fn video_fade_filters(adjustment: &ClipSettings, segment: &Segment) -> String {

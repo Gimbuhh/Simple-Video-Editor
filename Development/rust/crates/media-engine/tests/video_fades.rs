@@ -83,6 +83,31 @@ fn crossfade_parts_keep_every_frame_and_position() {
 }
 
 #[test]
+fn transition_windows_sit_on_the_timeline_around_each_cut() {
+    let mut project = document(
+        vec![source(1, "C:\\a.mp4", 10.0), source(2, "C:\\b.mp4", 10.0)],
+        vec![clip(1, 1, 0.0, 2.0, 0.5), clip(2, 2, 1.0, 3.0, 2.5)],
+    );
+    assert!(transition_windows(&project).unwrap().is_empty());
+    crossfade(&mut project, 2, 1.0);
+    let windows = transition_windows(&project).unwrap();
+    assert_eq!(windows.len(), 1);
+    // The leading gap counts, so the window centres on the cut at 2.5 s.
+    let window = windows[0];
+    assert!((window.start - 2.0).abs() < 1e-9, "{}", window.start);
+    assert!((window.duration - 1.0).abs() < 1e-9, "{}", window.duration);
+    assert_eq!(window.frames, 30);
+    assert_eq!((window.transition.from, window.transition.to), (0, 1));
+    let preview = transition_preview_output(&OutputSettings {
+        width: 3840,
+        height: 1600,
+        ..project.metadata.output.clone()
+    });
+    assert_eq!((preview.width, preview.height), (1280, 534));
+    assert_eq!(preview.profile, ColorProfile::Sdr);
+}
+
+#[test]
 fn crossfade_needs_touching_sections_and_keeps_a_frame_on_each_side() {
     let mut project = document(
         vec![source(1, "C:\\a.mp4", 10.0)],
