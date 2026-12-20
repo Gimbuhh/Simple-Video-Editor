@@ -594,7 +594,10 @@ impl EditorApp {
                                     icons::Icon::Close,
                                     close_fg,
                                 );
-                                if close_resp.clicked() && close_enabled {
+                                // Middle-click anywhere on a tab closes it, as in browsers.
+                                let middle_clicked =
+                                    resp.middle_clicked() || close_resp.middle_clicked();
+                                if (close_resp.clicked() || middle_clicked) && close_enabled {
                                     close_id = Some(tab_id);
                                 } else if resp
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
