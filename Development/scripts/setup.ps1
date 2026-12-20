@@ -88,6 +88,7 @@ function Restore-EditorReleaseMirror([string]$DownloadError) {
     if ($LASTEXITCODE -ne 0) { throw "$DownloadError The matching release mirror is unavailable." }
     $editorMirrorNames = @(($editorMirrorAssets | ConvertFrom-Json).assets.name)
     $editorMirrorName = Get-EditorPackageName ($editorDependencies.MediaMirrorTag.Substring(1))
+    if ($editorMirrorName -notin $editorMirrorNames) { $editorMirrorName = Get-EditorLegacyPackageName ($editorDependencies.MediaMirrorTag.Substring(1)) }
     if ($editorMirrorName -notin $editorMirrorNames) { $editorMirrorName = 'SimpleVideoEditor-win-x64.zip' }
     if ($editorMirrorName -notin $editorMirrorNames) { throw "$DownloadError The matching release mirror has no portable ZIP." }
     & gh release download $editorDependencies.MediaMirrorTag --repo $env:GH_REPO --pattern $editorMirrorName --dir $editorTools --clobber

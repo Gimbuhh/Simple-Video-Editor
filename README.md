@@ -8,7 +8,7 @@ Install it or run it portable. No account and no cloud uploads: everything, incl
 
 ## Getting started
 
-1. Download either the installer (`SimpleVideoEditor-<version>-win-x64-setup.exe`) or the portable ZIP from the [latest release](https://github.com/Gimbuhh/Simple-Video-Editor/releases/latest). No .NET runtime or separate FFmpeg install is needed.
+1. Download either the installer (`SimpleVideoEditor-<version>-win-x64-setup.exe`) or the portable ZIP (`SimpleVideoEditor-<version>-win-x64-portable.zip`) from the [latest release](https://github.com/Gimbuhh/Simple-Video-Editor/releases/latest). No .NET runtime or separate FFmpeg install is needed.
 2. **Installer**: install for just you (no administrator rights) or for everyone on the PC. Setup can add Start menu and desktop shortcuts, list the editor under **Open with** for videos, and open `.sveproject` files on double-click. The installer is not code-signed yet, so Windows SmartScreen may warn: choose **More info**, then **Run anyway**. Uninstall from **Settings > Apps > Installed apps**.
 3. **Portable**: extract the complete ZIP, keep the **bin** and **docs** folders beside **Simple Video Editor.exe**, and launch it.
 4. Saved Quick Clip shortcuts update automatically when you open a newer release.

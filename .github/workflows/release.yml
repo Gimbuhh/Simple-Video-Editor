@@ -55,7 +55,7 @@ jobs:
             Write-Output 'The release already exists; its assets and description remain unchanged.'
             exit 0
           }
-          $editorPackage = "Releases/SimpleVideoEditor-$editorVersion-win-x64.zip"
+          $editorPackage = "Releases/SimpleVideoEditor-$editorVersion-win-x64-portable.zip"
           $editorInstaller = "Releases/SimpleVideoEditor-$editorVersion-win-x64-setup.exe"
           gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title "Simple Video Editor v$editorVersion" --notes-file "release-notes/$editorVersion.md" $editorPackage ($editorPackage + '.sha256') $editorInstaller ($editorInstaller + '.sha256')
           if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed.' }
