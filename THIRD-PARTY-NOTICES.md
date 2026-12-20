@@ -37,8 +37,9 @@ Both files are checksum-verified against `licenses/dependencies.json` before exe
 
 ## Rust desktop application
 
-The Rust application uses egui/eframe 0.32.3 with wgpu 25.0.2 (Direct3D 12), AccessKit and
-locked Cargo dependencies. Its package includes the resolved dependency versions
+The Rust application uses egui/eframe 0.33.3 with wgpu 27.0.1 (Direct3D 12), AccessKit and
+locked Cargo dependencies. Its `egui-wgpu` 0.33.3 (MIT OR Apache-2.0) carries a one-change
+patch kept with its license files in `Development/rust/patches/egui-wgpu`. Its package includes the resolved dependency versions
 and SPDX expressions in `licenses/rust-dependencies.md`, the matching crate
 license/notice files under `licenses/rust/`, and Rust toolchain library copyright
 notices. Embedded fonts have their own licenses: Hack's font notice, Noto Emoji's
@@ -47,6 +48,37 @@ are included under the `epaint_default_fonts` package's `fonts` folder.
 
 The Rust application does not contain .NET/WPF. LLVM-MinGW is a checksum-pinned
 build-time dependency and is not included in the portable app.
+
+## GitHub mark (Primer Octicons)
+
+The More options menu shows the GitHub mark beside its link to the project's GitHub page. The image is rendered from `mark-github-16.svg` in Primer Octicons, commit `29e4a4b83fd2`, and kept as `Development/assets/github-mark.png`. The GitHub name and logo are trademarks of GitHub, Inc., used here only to link to this project's repository.
+
+- Source: https://github.com/primer/octicons/blob/29e4a4b83fd2/icons/mark-github-16.svg
+- License (MIT):
+
+```text
+MIT License
+
+Copyright (c) 2026 GitHub Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Isolated legacy test oracle
 

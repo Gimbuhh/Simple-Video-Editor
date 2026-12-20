@@ -1,23 +1,25 @@
 # Simple Video Editor
 
-A fast, portable Windows video editor for trimming, combining, and exporting local gameplay clips and recordings—without ever modifying your original files.
+A fast Windows video editor for trimming, combining, and exporting local gameplay clips and recordings, without ever modifying your original files.
 
 ![ARC Raiders gameplay open in Simple Video Editor v1.2.0 showing a suggested highlight selected on the timeline with filmstrip thumbnails, activity curve, audio waveform, and Trim inspector](docs/images/editor.png)
 
-No installer, no account, and no cloud uploads. Everything—including automatic highlight detection and hardware-accelerated export—runs 100% locally on your PC.
+Install it or run it portable. No account and no cloud uploads: everything, including automatic highlight detection and hardware-accelerated export, runs 100% locally on your PC.
 
 ## Getting started
 
-1. Download and extract the complete Windows x64 portable ZIP from the [latest release](https://github.com/Gimbuhh/Simple-Video-Editor/releases/latest).
-2. Keep the **bin** and **docs** folders beside **Simple Video Editor.exe** and launch it—no installer, .NET runtime, or separate FFmpeg install is needed.
-3. Saved Quick Clip shortcuts update automatically when you open a newer release.
+1. Download either the installer (`SimpleVideoEditor-<version>-win-x64-setup.exe`) or the portable ZIP from the [latest release](https://github.com/Gimbuhh/Simple-Video-Editor/releases/latest). No .NET runtime or separate FFmpeg install is needed.
+2. **Installer**: install for just you (no administrator rights) or for everyone on the PC. Setup can add Start menu and desktop shortcuts, list the editor under **Open with** for videos, and open `.sveproject` files on double-click. The installer is not code-signed yet, so Windows SmartScreen may warn: choose **More info**, then **Run anyway**. Uninstall from **Settings > Apps > Installed apps**.
+3. **Portable**: extract the complete ZIP, keep the **bin** and **docs** folders beside **Simple Video Editor.exe**, and launch it.
+4. Saved Quick Clip shortcuts update automatically when you open a newer release.
+5. When a newer version is out, **Update available** appears next to **Save** and opens its release page. The editor checks GitHub at most once a day at startup and never downloads anything itself; turn it off under **… > Check for updates**.
 
 ## Editing basics
 
 1. **Import clips**: Click **+ Import** (or drag video files into the window), click a clip in **Clips** to preview it, then click **+ Add to timeline** or drag it straight onto the timeline.
 2. **Trim & arrange**: Drag clip edges to trim, drag clips to reorder (gaps are preserved), or use **Split** (`Ctrl+B` / `S`) and **Delete** to cut sections cleanly.
 3. **Find highlights automatically**: Select a clip of at least 15 seconds and click **Suggest highlight** (or right-click it). Switch between suggested plays, dismiss unwanted ones individually (with `Ctrl+Z` / `Ctrl+Y` undo), adjust the start/end handles, click **Accept** to trim to the selected moment, or **Keep all** to turn every remaining suggestion into its own timeline clip.
-4. **Fine-tune audio & video**: Use the right-hand inspector tabs (**Trim**, **Audio**, **Video**, **Export**) to pick audio tracks, adjust volume/mute/fades, separate or relink audio, crop/fit/rotate video, and choose output resolution, frame rate, HDR/SDR color, and codec.
+4. **Fine-tune audio & video**: Use the right-hand inspector tabs (**Trim**, **Audio**, **Video**, **Export**) to pick audio tracks, adjust volume/mute/fades, separate or relink audio, crop/fit/rotate video, fade sections in or out or crossfade them from the previous section, and choose output resolution, frame rate, HDR/SDR color, and codec.
 5. **Export**: Click **Export** (top right) to save the timeline as an MP4 using NVIDIA hardware encoding when available (with automatic CPU fallback), right-click any clip for **Export this clip…**, or use **Export clips…** when you have 2+ clips on the timeline.
 
 > **HDR support**: PQ and HLG recordings are supported out of the box. HDR-to-SDR tone mapping runs on compatible Vulkan GPUs with automatic CPU fallback, and native HDR preview is used automatically when Windows HDR is active on your display. See the [user guide](docs/user-guide.md) for detailed behavior, auto-recovery, and color interpretation options.

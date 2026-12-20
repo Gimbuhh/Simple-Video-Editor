@@ -15,6 +15,7 @@ mod tabs;
 mod theme;
 mod thumbnails;
 mod timeline;
+mod transitions;
 mod transport;
 use crate::playback::{Playback, Request};
 use editor_core::{Clip, ClipId, Command, Editor, SourceId, Timeline};
@@ -57,6 +58,7 @@ enum Event {
     },
     IncomingClip(crate::startup::IncomingClipRequest),
     IncomingTabReady(Result<tabs::PreparedTab, String>),
+    Update(Result<crate::updates::Release, String>),
 }
 #[derive(Clone)]
 struct EventSender {
@@ -141,6 +143,20 @@ pub struct EditorApp {
     waveforms: BTreeMap<SourceId, Arc<Vec<f32>>>,
     thumbnails: BTreeMap<SourceId, egui::TextureHandle>,
     timeline_thumbnails: Option<thumbnails::TimelineThumbnails>,
+    transitions: transitions::TransitionPreviews,
+    /// The request generation that plays a crossfade preview, with its
+    /// timeline start and length, so player time maps back to the timeline.
+    transition_request: Option<(u64, f64, f64)>,
+    transition_notice: bool,
+    /// Per-user Open with registration; a private registry tree during verification.
+    pub(super) open_with: platform_windows::OpenWithRegistry,
+    /// Update check state, saved to `update_path` (a test file during verification).
+    pub(super) updates: crate::updates::UpdateState,
+    pub(super) update_path: Option<PathBuf>,
+    /// At most one network check per launch, or per time the user turns checks on.
+    update_attempted: bool,
+    /// GitHub mark for the More options menu, sized for the current pixel scale.
+    pub(super) github_mark: Option<(u32, egui::TextureHandle)>,
     recovery: Arc<Recovery>,
     recovery_saved: Option<SavedProject>,
     recovery_tick: Instant,
@@ -206,6 +222,25 @@ impl EditorApp {
         let video = platform_windows::VideoWindow::new(owner)?;
         theme::configure(&cc.egui_ctx);
         let verification = crate::verification::Verification::arguments(&launch);
+        let open_with = if verification.is_some() {
+            platform_windows::OpenWithRegistry::sandbox(&format!("verify-{}", std::process::id()))
+        } else {
+            let registry = platform_windows::OpenWithRegistry::current_user();
+            // A portable copy that was moved keeps Open with working from its new folder.
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = registry.follow_moved_copy(&exe);
+            }
+            registry
+        };
+        // Verification never reaches the network; it injects a release instead.
+        let update_path = match &verification {
+            Some(test) => Some(test.directory.join("updates.json")),
+            None => crate::updates::state_path(),
+        };
+        let updates = match (&verification, &update_path) {
+            (None, Some(path)) => crate::updates::UpdateState::load(path),
+            _ => Default::default(),
+        };
         let data = if let Some(test) = &verification {
             test.directory.join("data")
         } else {
@@ -332,6 +367,14 @@ impl EditorApp {
             waveforms: BTreeMap::new(),
             thumbnails: BTreeMap::new(),
             timeline_thumbnails: None,
+            transitions: Default::default(),
+            transition_request: None,
+            transition_notice: false,
+            open_with,
+            update_attempted: verification.is_some(),
+            github_mark: None,
+            updates,
+            update_path,
             recovery,
             recovery_saved: None,
             recovery_tick: Instant::now(),
@@ -658,7 +701,10 @@ impl EditorApp {
         self.editor.metadata_mut().view = view;
         metadata.view = view;
         let previous_sources = self.interpreted_sources();
+        // The schema version follows the new settings, so the first fade or
+        // separated audio item is validated as the newer format it needs.
         let document = SavedProject {
+            version: metadata.schema_version(),
             metadata: metadata.clone(),
             ..SavedProject::capture(&self.editor)
         };
@@ -1535,6 +1581,14 @@ impl EditorApp {
                         );
                     }
                 }
+                Event::Update(result) => {
+                    // Failures stay quiet; the next launch tries again.
+                    if let Ok(release) = result {
+                        self.updates.latest = Some(release);
+                        self.updates.checked = crate::updates::now();
+                        self.save_update_state();
+                    }
+                }
                 Event::Cache(result) => {
                     self.busy = false;
                     match result {
@@ -1818,10 +1872,11 @@ impl eframe::App for EditorApp {
                     || self.incoming_tab_jobs > 0
                     || !self.startup_paths.is_empty())
             {
-                ctx.request_repaint_after(Duration::from_millis(100));
+                repaint_after(ctx, Duration::from_millis(100));
             }
         }
         self.events(ctx);
+        self.check_for_updates();
         if self.tools.is_some()
             && !self.busy
             && self.startup_recovery.is_none()
@@ -1934,13 +1989,14 @@ impl eframe::App for EditorApp {
                                 });
                             });
                     });
-                ctx.request_repaint_after(Duration::from_millis(
-                    if age < 0.22 || age > total - 0.36 {
+                repaint_after(
+                    ctx,
+                    Duration::from_millis(if age < 0.22 || age > total - 0.36 {
                         16
                     } else {
                         120
-                    },
-                ));
+                    }),
+                );
             }
         }
         if let Some((path, missing, mut replacements)) = self.relink.take() {
@@ -2148,6 +2204,9 @@ impl eframe::App for EditorApp {
                     let _ = crate::startup::save_window_placement(path, placement);
                 }
                 self.close_approved = true;
+                // Leave the screen before the player and UI swap chains are
+                // released, so their teardown never flashes a bare window.
+                platform_windows::hide_window(self.owner);
                 self.cancel.store(true, Ordering::Release);
                 self.inbox_stop.store(true, Ordering::Release);
                 self.recovery.clear();
@@ -2198,9 +2257,24 @@ impl eframe::App for EditorApp {
             ctx.request_repaint();
         }
         if self.playing || self.settling.is_some() || self.stepping.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            // A running player wakes the UI with each new position (playback.rs), so this
+            // timer only drives gaps, seeks and frame steps; the slow fallback keeps two
+            // 60 Hz clocks out of step from redrawing about 120 times a second.
+            let player_clock = self.playing
+                && self.settling.is_none()
+                && self.stepping.is_none()
+                && (self.library_preview || self.timeline().source_at(self.playhead).is_some())
+                && self.playback.as_ref().is_some_and(|p| {
+                    let status = p.status();
+                    status.ready && !status.paused
+                });
+            repaint_after(
+                ctx,
+                Duration::from_millis(if player_clock { 50 } else { 16 }),
+            );
         } else if self.dirty() && (!self.busy || self.exporting) {
-            ctx.request_repaint_after(
+            repaint_after(
+                ctx,
                 Duration::from_secs(2).saturating_sub(self.recovery_tick.elapsed()),
             );
         }
@@ -2236,6 +2310,14 @@ impl Drop for EditorApp {
             self.recovery.clear();
         }
     }
+}
+
+/// Repaints `delay` after this frame. egui fires `request_repaint_after` one predicted frame
+/// (1/60 s) early, so a 16 ms request repainted at once and the editor redrew at the
+/// monitor's full refresh rate (360 frames a second on a 360 Hz display) during playback.
+pub(super) fn repaint_after(ctx: &egui::Context, delay: Duration) {
+    let predicted = Duration::try_from_secs_f32(ctx.input(|i| i.predicted_dt)).unwrap_or_default();
+    ctx.request_repaint_after(delay + predicted);
 }
 
 fn floating_rects(ctx: &egui::Context) -> Vec<Rect> {

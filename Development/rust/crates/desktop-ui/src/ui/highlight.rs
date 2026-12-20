@@ -1108,7 +1108,7 @@ impl EditorApp {
                     theme::SUGGEST.gamma_multiply(0.28 * bell),
                 );
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
+            repaint_after(ui.ctx(), Duration::from_millis(16));
             return false;
         }
 

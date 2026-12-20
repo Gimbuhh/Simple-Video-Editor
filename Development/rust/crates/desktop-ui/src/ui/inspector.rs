@@ -553,6 +553,12 @@ impl EditorApp {
                             2 => {
                                 if !independent_audio
                                     && let Some(adj) = &mut adjustment
+                                    && let Some(clip) = &clip_opt
+                                {
+                                    self.video_fades(ui, clip, adj);
+                                }
+                                if !independent_audio
+                                    && let Some(adj) = &mut adjustment
                                 {
                                     ui.label(
                                         egui::RichText::new("Framing")
@@ -892,6 +898,97 @@ impl EditorApp {
                 });
                 theme::paint_top_specular(ui.painter(), card.response.rect, 11.0);
             });
+    }
+}
+
+impl EditorApp {
+    /// Fade from/to black and the crossfade from the previous section.
+    fn video_fades(&mut self, ui: &mut egui::Ui, clip: &Clip, adj: &mut ClipSettings) {
+        let clips = self.timeline().clips();
+        let previous = clips
+            .iter()
+            .position(|c| c.id == clip.id)
+            .and_then(|index| project_store::touching_previous(clips, index))
+            .map(Clip::duration);
+        ui.label(
+            egui::RichText::new("Fades")
+                .font(FontId::new(
+                    13.5,
+                    egui::FontFamily::Name("ui-semibold".into()),
+                ))
+                .color(theme::TEXT),
+        );
+        let mut rects = Vec::new();
+        egui::Frame::new()
+            .fill(theme::RAIL)
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                let mut row = |ui: &mut egui::Ui,
+                               label: &str,
+                               tip: &str,
+                               value: &mut f64,
+                               max: f64,
+                               enabled: bool| {
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(
+                            enabled,
+                            egui::Label::new(egui::RichText::new(label).color(theme::SECONDARY)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let response = ui
+                                .add_enabled(
+                                    enabled,
+                                    egui::DragValue::new(value)
+                                        .range(0.0..=max.max(0.0))
+                                        .speed(0.05)
+                                        .suffix(" s"),
+                                )
+                                .on_hover_text(tip)
+                                .on_disabled_hover_text(tip);
+                            rects.push(response.rect);
+                        });
+                    });
+                };
+                row(
+                    ui,
+                    "Fade in from black",
+                    "Fades the picture in from black at the start of this section",
+                    &mut adj.video_fade_in,
+                    clip.duration(),
+                    true,
+                );
+                row(
+                    ui,
+                    "Fade out to black",
+                    "Fades the picture out to black at the end of this section",
+                    &mut adj.video_fade_out,
+                    clip.duration(),
+                    true,
+                );
+                row(
+                    ui,
+                    "Crossfade from previous",
+                    if previous.is_some() {
+                        "Blends from the previous section, centered on the cut. It replaces this section's fade in and audio fade in."
+                    } else {
+                        "Place this section directly after another section to crossfade"
+                    },
+                    &mut adj.crossfade_in,
+                    previous.map_or(0.0, |p| {
+                        p.min(clip.duration())
+                            .min(project_store::MAX_CROSSFADE_SECONDS)
+                    }),
+                    previous.is_some(),
+                );
+            });
+        for (key, rect) in ["video-fade-in", "video-fade-out", "crossfade-in"]
+            .into_iter()
+            .zip(rects)
+        {
+            self.controls.insert(key, rect);
+        }
     }
 }
 

@@ -1,8 +1,24 @@
 # User guide
 
-Simple Video Editor v1.2 edits local recordings non-destructively. Keep the executable, bin and docs folders together. The portable app needs no .NET runtime.
+Simple Video Editor v1.2 edits local recordings non-destructively. It needs no .NET runtime. Install it, or run the portable app with the executable, bin and docs folders kept together.
 
-The empty workspace keeps only the essentials visible. Import starts the workflow; search, playback and timeline controls appear when useful. File contains New project, Open project, New tab, and Save as. Save stays in the toolbar, and the blue Export button stays at the top right. Export settings live in the Export tab of the right sidebar. The **…** menu (More options) contains Software preview, Clear generated cache, and Stream Deck setup…. Opening a menu keeps the video visible.
+## Installing
+
+Setup first asks who can use the editor. **Just me** installs to `%LOCALAPPDATA%\Programs\Simple Video Editor` without administrator rights; **Everyone on this PC** installs to Program Files after Windows asks for permission. You can change the folder on a later page. Optional components add Start menu and desktop shortcuts, list the editor under **Open with** for MP4, MKV, MOV, WebM, AVI and M4V files, and open `.sveproject` projects on double-click. Open with never changes a video type's default app; to make the editor the default, pick it under **Open with > Choose another app** and select **Always**. The editor also appears in **Settings > Apps > Default apps**.
+
+The portable app can do the same for your account without setup: **… > Add to "Open with"** lists it under **Open with** for those video types and opens `.sveproject` files with it, again without changing default apps. **Remove from "Open with"** undoes it. If you move or rename the portable folder, the next start from the new place updates the entry. When Open with starts another portable copy, **Use this copy for "Open with"** switches it. An installed editor manages Open with through setup, so the menu item does not appear there.
+
+Running a newer (or the same) installer updates the installation in place and keeps your component choices. Setup never closes a running editor: save your work and close it, then choose Retry. The installer is not code-signed yet, so Windows SmartScreen may show *Windows protected your PC*; choose **More info**, then **Run anyway**.
+
+Uninstall from **Settings > Apps > Installed apps**. Uninstalling removes the editor, its shortcuts and its Open with and project registrations, and never touches your projects or recordings. Settings, window layout, unsaved project recovery and generated previews stay in `%LOCALAPPDATA%\SimpleVideoEditor` unless you tick them on the first uninstall page; portable copies of the editor share that folder.
+
+### Updates
+
+Once a day at startup, the editor asks GitHub (`api.github.com`) for the latest release. If it is newer than yours, **Update available** appears next to **Save**: **Open download page** opens the release page in your browser, and **Skip this version** hides the notice until an even newer one is out. Nothing is downloaded or installed automatically, and the request carries no project, recording or account information, only the editor's version. It uses Windows' proxy settings; a failed check stays silent and runs again at the next start. Turn checks off (or back on) under **… > Check for updates**. The choice lives in `%LOCALAPPDATA%\SimpleVideoEditor\updates.json`.
+
+For scripted installs, `/S` installs silently for the current user. From an elevated prompt, add `/ALLUSERS` to install for everyone. `/D=<folder>` chooses the folder and must come last. `uninstall.exe /S` removes the editor silently and keeps settings, recovery data and previews.
+
+The empty workspace keeps only the essentials visible. Import starts the workflow; search, playback and timeline controls appear when useful. File contains New project, Open project, New tab, and Save as. Save stays in the toolbar, and the blue Export button stays at the top right. Export settings live in the Export tab of the right sidebar. The **…** menu (More options) contains Software preview, Clear generated cache, Add to "Open with" (portable copies only), Check for updates, GitHub (opens the project page in your browser), and Stream Deck setup…. Opening a menu keeps the video visible.
 
 The dark-charcoal studio workspace uses high-contrast text and Windows UI fonts when available, with a built-in font fallback. Recording names wrap to two lines; hover for the full filename and details. A narrow library and compact Trim sidebar leave more room for the video. Blue timeline edges identify the selected section and its trim handles.
 
@@ -100,11 +116,13 @@ Tab moves keyboard focus between controls, including timeline sections; Enter se
 
 ## Audio, framing and color
 
-The right-hand inspector organizes controls into four tabs: **Trim** (In/Out, quick trims, Separate/Link audio, and Reset), **Audio** (track selection, volume, mute, and fades), **Video** (fit/fill/crop, rotation, and recording color interpretation), and **Export** (output size, frame rate, color, codec, quality, and GPU preference). Switching tabs does not edit the project.
+The right-hand inspector organizes controls into four tabs: **Trim** (In/Out, quick trims, Separate/Link audio, and Reset), **Audio** (track selection, volume, mute, and fades), **Video** (fades and crossfades, fit/fill/crop, rotation, and recording color interpretation), and **Export** (output size, frame rate, color, codec, quality, and GPU preference). Switching tabs does not edit the project.
 
 Preview uses the Windows default audio output. If the device becomes unavailable during playback, the status bar explains the problem and the editor retries; check the selected Windows output if sound does not return.
 
 Audio selects one source audio stream per section; the default uses the first stream. Gain, mute and fades are saved, undoable, previewed and exported. Output audio is stereo AAC at 48 kHz. Video-only sources receive silence. Select an independent audio item to open its Audio controls, then use **Volume** to make just that item quieter or louder (0 dB keeps its original level). Its waveform reflects volume and mute. Click a point in the audio item to seek there. Drag its body to move it, drag either edge to trim, or use Split/Delete on the selected audio item. Independent items share one lane and cannot overlap one another; they can play alongside audio still linked to other video sections. When audio continues beyond the video, preview and export show black video while the audio continues. Scrubbing this tail keeps the requested position. Music-file import and additional mixing lanes remain later work.
+
+**Fades** at the top of the Video tab fade a section in from black, out to black, or crossfade it from the previous section. A crossfade needs the previous section to end exactly where this one starts; otherwise its field stays disabled, and moving the sections apart later keeps the setting but turns the crossfade off. The crossfade is centered on the cut, so the timeline length and every position stay the same. It uses frames just past each trim when the recording has them and holds the first or last frame where it does not. Linked audio crossfades with the picture, and a crossfade replaces the fade on its side. Splitting a section keeps the fade in and crossfade on the first part and the fade out on the second. Fades preview directly. Each crossfade is rendered once in the background at preview size, with the same processing as export, and the preview plays that render over the crossfade; until it is ready the preview shows a plain cut there. Crossfade renders are SDR, and **Clear generated cache** under More options removes them. Projects that use fades or crossfades save in a newer format that earlier versions refuse to open, so they never open without the effects.
 
 Fit adds letterboxing. Fill covers the output frame. Crop uses normalized source coordinates; rotation is non-destructive. Intrinsic display rotation and non-square pixels are normalized before user framing. Export always reads original recordings.
 

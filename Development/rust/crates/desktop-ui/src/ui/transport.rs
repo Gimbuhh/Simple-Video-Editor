@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const TRANSITION_NOTICE: &str = "Preparing the crossfade preview";
+
 impl EditorApp {
     fn preview_content_key(
         &self,
@@ -493,7 +495,21 @@ impl EditorApp {
             *volume = if *volume <= 0.5 { 70.0 } else { 0.0 };
         }
     }
+    /// Timeline time for a player position, when the status belongs to a
+    /// crossfade preview request.
+    fn transition_time(&self, status: &crate::playback::Status, position: f64) -> Option<f64> {
+        let (generation, start, duration) = self.transition_request?;
+        (status.generation == generation).then(|| start + position.clamp(0.0, duration))
+    }
     pub(super) fn playback(&mut self, ctx: &egui::Context) {
+        self.transitions
+            .update(self.tools.as_ref(), &self.editor, ctx);
+        if let Some(error) = self.transitions.last_error.take() {
+            self.set_transient_message(
+                format!("Crossfade preview unavailable, export is not affected: {error}"),
+                6.0,
+            );
+        }
         if let Some(warning) = self
             .audio_playback
             .as_ref()
@@ -523,7 +539,10 @@ impl EditorApp {
             .is_some_and(|s| s.generation == Some(status.generation) && status.ready)
         {
             let stepping = self.stepping.take().unwrap();
-            if let Some((id, before)) = stepping.trim {
+            if let Some(time) = self.transition_time(&status, status.seek_position) {
+                // Inside a crossfade preview, frame steps move along the timeline.
+                self.playhead = time.clamp(0.0, self.preview_duration());
+            } else if let Some((id, before)) = stepping.trim {
                 if let Some(clip) = self
                     .editor
                     .timeline()
@@ -620,6 +639,9 @@ impl EditorApp {
                 } else {
                     status.position
                 };
+            } else if let Some(time) = self.transition_time(&status, status.position) {
+                let (_, start, duration) = self.transition_request.unwrap_or_default();
+                self.playhead = if status.ended { start + duration } else { time };
             } else if let Some((id, _, _)) = self.timeline().source_at(self.playhead)
                 && let Some(clip) = self.timeline().clips().iter().find(|c| c.id == id)
             {
@@ -657,6 +679,22 @@ impl EditorApp {
         } else {
             preview_at(self.timeline(), self.editor.metadata(), self.playhead)
         };
+        // A rendered crossfade replaces both sections over its span.
+        let crossfade = (!self.library_preview && self.preview_timeline.is_none())
+            .then(|| self.transitions.ready_at(self.playhead))
+            .flatten();
+        if crossfade.is_none()
+            && !self.library_preview
+            && self.transitions.pending_at(self.playhead)
+        {
+            if !self.transition_notice {
+                self.transition_notice = true;
+                self.set_transient_message(TRANSITION_NOTICE, 2.5);
+            }
+        } else if std::mem::take(&mut self.transition_notice) && self.message == TRANSITION_NOTICE {
+            // The notice is stale once the render is ready or the playhead leaves it.
+            self.clear_message();
+        }
         let source = mapped
             .and_then(|(_, id, _)| self.editor.metadata().sources.iter().find(|s| s.id == id))
             .map(|s| {
@@ -678,10 +716,27 @@ impl EditorApp {
             }
             self.library_selected = Some(source);
         }
-        let adjustment = mapped
+        let mut adjustment = mapped
             .and_then(|(id, _, _)| self.editor.metadata().adjustments.get(&id))
             .cloned()
             .unwrap_or_default();
+        if !self.library_preview
+            && let Some((id, _, _)) = mapped
+        {
+            // Export replaces fades with the crossfade on that side; preview matches.
+            let clips = self.timeline().clips();
+            let adjustments = &self.editor.metadata().adjustments;
+            if let Some(index) = clips.iter().position(|c| c.id == id) {
+                if project_store::active_crossfade(clips, adjustments, index) > 0.0 {
+                    adjustment.video_fade_in = 0.0;
+                    adjustment.fade_in = 0.0;
+                }
+                if project_store::active_crossfade(clips, adjustments, index + 1) > 0.0 {
+                    adjustment.video_fade_out = 0.0;
+                    adjustment.fade_out = 0.0;
+                }
+            }
+        }
         let hdr_preview = self.hdr_preview
             && self.editor.metadata().output.profile == ColorProfile::Hdr10
             && !status.software
@@ -692,14 +747,29 @@ impl EditorApp {
             .copied()
             .unwrap_or(Rect::NOTHING);
         let output = self.effective_preview_output(
-            mapped,
+            if crossfade.is_some() { None } else { mapped },
             rect,
             ctx.pixels_per_point(),
             self.software_preview || status.software,
             hdr_preview,
         );
-        let content_key = self.preview_content_key(mapped, &self.preview_output(), hdr_preview);
-        let key = self.preview_key(mapped, &output, hdr_preview);
+        let (source, adjustment, content_key, key) = if let Some(crossfade) = &crossfade {
+            let content_key = format!("crossfade|{}|{hdr_preview}", crossfade.key);
+            let key = format!("{content_key}|{output:?}");
+            (
+                Some(crossfade.source.clone()),
+                ClipSettings::default(),
+                content_key,
+                key,
+            )
+        } else {
+            (
+                source,
+                adjustment,
+                self.preview_content_key(mapped, &self.preview_output(), hdr_preview),
+                self.preview_key(mapped, &output, hdr_preview),
+            )
+        };
         if self.request_key != key {
             if self
                 .stepping
@@ -710,6 +780,9 @@ impl EditorApp {
             }
             self.generation += 1;
             self.request_key = key;
+        }
+        if let Some(crossfade) = &crossfade {
+            self.transition_request = Some((self.generation, crossfade.start, crossfade.duration));
         }
         if let Some(settling) = &mut self.settling {
             settling.generation.get_or_insert(self.generation);
@@ -731,7 +804,27 @@ impl EditorApp {
                 ctx.clone(),
             ));
         }
-        if let Some(playback) = &self.playback {
+        if let Some(playback) = &self.playback
+            && let Some(crossfade) = &crossfade
+        {
+            playback.submit(Request {
+                generation: self.generation,
+                presentation_key: self.request_key.clone(),
+                content_key,
+                source,
+                adjustment,
+                output,
+                position: (self.playhead - crossfade.start).clamp(0.0, crossfade.duration),
+                start: 0.0,
+                end: crossfade.duration,
+                playing: self.playing,
+                scrubbing: self.scrub.is_some() || self.drag.as_ref().is_some_and(|d| d.mode != 0),
+                volume: self.volume,
+                hdr_preview,
+                steps: self.stepping.as_ref().map_or(0, |s| s.count),
+                last_frame: false,
+            });
+        } else if let Some(playback) = &self.playback {
             let end = mapped
                 .and_then(|(id, _, _)| {
                     self.timeline()

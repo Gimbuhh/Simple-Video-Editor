@@ -228,13 +228,16 @@ pub(super) fn action_row<R>(
     .inner
 }
 
+/// Left text inset shared by every popup menu row, so labels start at one edge.
+pub(super) const MENU_TEXT_INSET: f32 = 12.0;
+
 /// Sleek popup menu toggle row with a compact right-aligned switch pill
 /// while retaining standard checkbox accessibility semantics.
 pub(super) fn menu_toggle(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
     let font = ui.style().text_styles[&egui::TextStyle::Button].clone();
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font.clone(), TEXT));
     let switch_w = 24.0;
-    let min_w = (galley.size().x + switch_w + 36.0).max(186.0);
+    let min_w = (galley.size().x + switch_w + MENU_TEXT_INSET * 3.0).max(186.0);
     let (rect, mut response) = ui.allocate_exact_size(Vec2::new(min_w, 29.0), Sense::click());
     if response.clicked() {
         *checked = !*checked;
@@ -265,13 +268,16 @@ pub(super) fn menu_toggle(ui: &mut egui::Ui, checked: &mut bool, label: &str) ->
         let cap_y = cap_center_y(ui, font);
         let ppp = ui.pixels_per_point();
         let origin = Pos2::new(
-            ((rect.left() + 12.0) * ppp).round() / ppp,
+            ((rect.left() + MENU_TEXT_INSET) * ppp).round() / ppp,
             ((rect.center().y - cap_y) * ppp).round() / ppp,
         );
         painter.galley(origin, galley, fg);
 
         let track = Rect::from_center_size(
-            Pos2::new(rect.right() - 12.0 - switch_w * 0.5, rect.center().y),
+            Pos2::new(
+                rect.right() - MENU_TEXT_INSET - switch_w * 0.5,
+                rect.center().y,
+            ),
             Vec2::new(switch_w, 13.0),
         );
         let track_fill =
@@ -322,9 +328,26 @@ pub(super) fn cap_center_y(ui: &egui::Ui, font: FontId) -> f32 {
 
 /// Sleek, optically centered popup menu item row (replaces stock cramped menu buttons).
 pub(super) fn menu_item(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    menu_item_with_mark(ui, label, None)
+}
+
+/// Menu item row with an optional monochrome mark at the right edge, where
+/// toggle rows draw their switch, so the label keeps the shared text inset.
+/// The mark is a white texture tinted with the label color.
+pub(super) fn menu_item_with_mark(
+    ui: &mut egui::Ui,
+    label: &str,
+    mark: Option<&egui::TextureHandle>,
+) -> egui::Response {
+    const MARK: f32 = 14.0;
     let font = ui.style().text_styles[&egui::TextStyle::Button].clone();
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font.clone(), TEXT));
-    let min_w = (galley.size().x + 24.0).max(186.0);
+    let mark_w = if mark.is_some() {
+        MARK + MENU_TEXT_INSET
+    } else {
+        0.0
+    };
+    let min_w = (galley.size().x + mark_w + MENU_TEXT_INSET * 2.0).max(186.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(min_w, 29.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
@@ -348,10 +371,25 @@ pub(super) fn menu_item(ui: &mut egui::Ui, label: &str) -> egui::Response {
         let cap_cy = cap_center_y(ui, font);
         let ppp = ui.pixels_per_point();
         let origin = Pos2::new(
-            ((rect.left() + 10.0) * ppp).round() / ppp,
+            ((rect.left() + MENU_TEXT_INSET) * ppp).round() / ppp,
             ((rect.center().y - cap_cy) * ppp).round() / ppp,
         );
         ui.painter().galley(origin, galley, fg);
+        if let Some(mark) = mark {
+            let center = Pos2::new(rect.right() - MENU_TEXT_INSET - MARK * 0.5, rect.center().y);
+            let aspect = mark.aspect_ratio();
+            let size = if aspect >= 1.0 {
+                Vec2::new(MARK, MARK / aspect)
+            } else {
+                Vec2::new(MARK * aspect, MARK)
+            };
+            ui.painter().image(
+                mark.id(),
+                Rect::from_center_size(center, size),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                fg,
+            );
+        }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

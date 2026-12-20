@@ -138,6 +138,13 @@ pub struct ClipSettings {
     pub muted: bool,
     pub fade_in: f64,
     pub fade_out: f64,
+    /// Video fade from black at the start of the section, in seconds.
+    pub video_fade_in: f64,
+    /// Video fade to black at the end of the section, in seconds.
+    pub video_fade_out: f64,
+    /// Crossfade from the previous section, centered on the cut, in seconds.
+    /// Active only when the previous section ends exactly where this one starts.
+    pub crossfade_in: f64,
     pub framing: Framing,
     pub rotation: u16,
     pub crop: [f64; 4],
@@ -151,11 +158,49 @@ impl Default for ClipSettings {
             muted: false,
             fade_in: 0.0,
             fade_out: 0.0,
+            video_fade_in: 0.0,
+            video_fade_out: 0.0,
+            crossfade_in: 0.0,
             framing: Framing::Fit,
             rotation: 0,
             crop: [0.0, 0.0, 1.0, 1.0],
         }
     }
+}
+/// Longest crossfade between two sections, in seconds.
+pub const MAX_CROSSFADE_SECONDS: f64 = 10.0;
+/// Sections closer than this are treated as touching (no timeline gap).
+const ADJACENT_SECONDS: f64 = 0.0005;
+impl ClipSettings {
+    pub fn has_video_effects(&self) -> bool {
+        self.video_fade_in > 0.0 || self.video_fade_out > 0.0 || self.crossfade_in > 0.0
+    }
+}
+/// The section just before `clips[index]` when it ends where this one starts.
+pub fn touching_previous(clips: &[Clip], index: usize) -> Option<&Clip> {
+    let previous = clips.get(index.checked_sub(1)?)?;
+    let clip = clips.get(index)?;
+    ((clip.timeline_start - previous.timeline_end()).abs() <= ADJACENT_SECONDS).then_some(previous)
+}
+/// The crossfade into `clips[index]` that export and preview apply, in seconds.
+/// Zero unless the previous section touches this one. Long settings are limited
+/// to the shorter section, so each side keeps at least half of its own frames.
+pub fn active_crossfade(
+    clips: &[Clip],
+    adjustments: &BTreeMap<ClipId, ClipSettings>,
+    index: usize,
+) -> f64 {
+    let (Some(previous), Some(clip)) = (touching_previous(clips, index), clips.get(index)) else {
+        return 0.0;
+    };
+    let requested = adjustments.get(&clip.id).map_or(0.0, |a| a.crossfade_in);
+    if requested <= 0.0 {
+        return 0.0;
+    }
+    requested
+        .min(MAX_CROSSFADE_SECONDS)
+        .min(clip.duration())
+        .min(previous.duration())
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -193,7 +238,17 @@ impl ProjectMetadata {
             .fold(timeline.duration(), f64::max)
     }
     pub fn schema_version(&self) -> u32 {
-        if !self.audio_items.is_empty() || self.adjustments.values().any(|a| a.audio_separated) {
+        // Earlier versions would silently drop video effects, so they must refuse
+        // these projects instead of opening them without the fades.
+        if self
+            .adjustments
+            .values()
+            .any(ClipSettings::has_video_effects)
+        {
+            4
+        } else if !self.audio_items.is_empty()
+            || self.adjustments.values().any(|a| a.audio_separated)
+        {
             3
         } else {
             2
@@ -236,9 +291,15 @@ pub fn separate_audio(editor: &mut ProjectEditor, id: ClipId) -> Result<ClipId, 
             .ok_or_else(|| error("Audio identity exhausted"))?,
     );
     let settings = metadata.adjustments.entry(id).or_default();
+    // The audio item takes the section's sound settings; video effects stay
+    // with the video section.
+    let mut audio_settings = settings.clone();
+    audio_settings.video_fade_in = 0.0;
+    audio_settings.video_fade_out = 0.0;
+    audio_settings.crossfade_in = 0.0;
     metadata.audio_items.push(AudioItem {
         clip: clip.clone(),
-        settings: settings.clone(),
+        settings: audio_settings,
     });
     settings.audio_separated = true;
     metadata
@@ -441,6 +502,10 @@ pub fn edit_project(
     command: editor_core::Command,
 ) -> Result<(), ProjectError> {
     let metadata = editor.metadata().clone();
+    let split = match &command {
+        editor_core::Command::Split { clip, .. } => Some(*clip),
+        _ => None,
+    };
     let inherited = match &command {
         editor_core::Command::Split { clip, .. } | editor_core::Command::Duplicate { clip, .. } => {
             metadata.adjustments.get(clip).cloned()
@@ -458,11 +523,29 @@ pub fn edit_project(
                 if !old.contains(&clip.id)
                     && let Some(value) = &inherited
                 {
-                    metadata.adjustments.insert(clip.id, value.clone());
+                    let mut value = value.clone();
+                    if split.is_some() {
+                        // A split makes a cut, not a new start: the following part
+                        // keeps only the original section's ending effects.
+                        value.video_fade_in = 0.0;
+                        value.crossfade_in = 0.0;
+                    }
+                    metadata.adjustments.insert(clip.id, value);
+                }
+                if split == Some(clip.id)
+                    && let Some(value) = metadata.adjustments.get_mut(&clip.id)
+                {
+                    value.video_fade_out = 0.0;
                 }
                 if let Some(value) = metadata.adjustments.get_mut(&clip.id) {
                     value.fade_in = value.fade_in.min(clip.duration());
                     value.fade_out = value.fade_out.min(clip.duration());
+                    value.video_fade_in = value.video_fade_in.min(clip.duration());
+                    value.video_fade_out = value.video_fade_out.min(clip.duration());
+                    value.crossfade_in = value
+                        .crossfade_in
+                        .min(clip.duration())
+                        .min(MAX_CROSSFADE_SECONDS);
                 }
             }
             SavedProject {
@@ -526,7 +609,7 @@ impl SavedProject {
         .map_err(|e| error(e.to_string()))
     }
     pub fn validate(&self) -> Result<(), ProjectError> {
-        if !matches!(self.version, 2 | 3)
+        if !matches!(self.version, 2..=4)
             || self.version < self.metadata.schema_version()
             || self.metadata.sources.len() > MAX_SOURCES
         {
@@ -642,6 +725,14 @@ impl SavedProject {
                 || adjustment.fade_out < 0.0
                 || adjustment.fade_in > clip.duration()
                 || adjustment.fade_out > clip.duration()
+                || [
+                    adjustment.video_fade_in,
+                    adjustment.video_fade_out,
+                    adjustment.crossfade_in,
+                ]
+                .iter()
+                .any(|v| !v.is_finite() || *v < 0.0 || *v > clip.duration())
+                || adjustment.crossfade_in > MAX_CROSSFADE_SECONDS
                 || !matches!(adjustment.rotation, 0 | 90 | 180 | 270)
                 || adjustment
                     .crop

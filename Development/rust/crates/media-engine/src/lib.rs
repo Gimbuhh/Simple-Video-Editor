@@ -790,7 +790,10 @@ fn fitted_geometry(
     adjustment: &ClipSettings,
     output: &OutputSettings,
 ) -> bool {
-    source.rotation == 0.0
+    // Fades change pixels over time, so they need the shared processing graph.
+    adjustment.video_fade_in <= 0.0
+        && adjustment.video_fade_out <= 0.0
+        && source.rotation == 0.0
         && source.sample_aspect_ratio == 1.0
         && adjustment.rotation == 0
         && adjustment.framing == Framing::Fit
@@ -822,6 +825,37 @@ pub fn preview_mpv_filter(
             "lavfi=[{}]",
             preview_filters(source, adjustment, output, mapping)
         )
+    }
+}
+
+/// Add a section's video fades to an mpv preview filter. Preview timestamps are
+/// source times, so the fades are placed at the section's `start` and `end`.
+/// Direct (metadata-only) filters never carry fades: `direct_preview` refuses
+/// sections with fades so they reach this function as a lavfi graph.
+pub fn with_preview_fades(
+    filter: String,
+    adjustment: &ClipSettings,
+    start: f64,
+    end: f64,
+) -> String {
+    let duration = (end - start).max(0.0);
+    let mut fades = String::new();
+    if adjustment.video_fade_in > 0.0 {
+        fades.push_str(&format!(
+            ",fade=t=in:st={start:.6}:d={:.6}",
+            adjustment.video_fade_in.min(duration)
+        ));
+    }
+    if adjustment.video_fade_out > 0.0 {
+        let fade = adjustment.video_fade_out.min(duration);
+        fades.push_str(&format!(",fade=t=out:st={:.6}:d={fade:.6}", end - fade));
+    }
+    match filter
+        .strip_prefix("lavfi=[")
+        .and_then(|f| f.strip_suffix(']'))
+    {
+        Some(graph) if !fades.is_empty() => format!("lavfi=[{graph}{fades}]"),
+        _ => filter,
     }
 }
 

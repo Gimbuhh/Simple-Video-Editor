@@ -8,6 +8,12 @@ impl EditorApp {
             "file-save-as",
             "software-preview",
             "clear-cache",
+            "open-with",
+            "check-updates",
+            "github",
+            "update-notice",
+            "update-open",
+            "update-skip",
             "export-settings",
         ] {
             self.controls.remove(key);
@@ -155,6 +161,9 @@ impl EditorApp {
                             self.save(false);
                         }
                         right_edge = save_btn.rect.left() - 12.0;
+                        if let Some(notice) = self.update_notice(ui) {
+                            right_edge = notice.left() - 12.0;
+                        }
                     });
                 });
 
@@ -367,7 +376,7 @@ impl EditorApp {
             if now >= deadline {
                 self.clear_message();
             } else {
-                ctx.request_repaint_after(deadline.saturating_duration_since(now));
+                repaint_after(ctx, deadline.saturating_duration_since(now));
             }
         }
         let audio_warning = self
@@ -463,6 +472,29 @@ impl EditorApp {
                 .inner
                 .on_hover_text("Remove temporary thumbnails and waveforms to free disk space. Recordings and projects stay untouched.");
             self.controls.insert("clear-cache", cache.rect);
+            self.open_with_item(ui);
+            let mut check = self.updates.enabled;
+            let updates = theme::menu_toggle(ui, &mut check, "Check for updates").on_hover_text(
+                "Once a day at startup, ask GitHub whether a newer version is out. Nothing is downloaded.",
+            );
+            self.controls.insert("check-updates", updates.rect);
+            if updates.changed() {
+                self.updates.enabled = check;
+                // Turning checks on asks now if a check is due; verification stays offline.
+                self.update_attempted = self.verification.is_some();
+                self.save_update_state();
+                ui.close();
+            }
+            let mark = self.github_mark(ui.ctx());
+            let github = theme::menu_item_with_mark(ui, "GitHub", mark.as_ref())
+                .on_hover_text("Open the project's GitHub page in your browser.");
+            self.controls.insert("github", github.rect);
+            if github.clicked() {
+                if let Err(error) = platform_windows::open_url(crate::updates::REPOSITORY) {
+                    self.fail(format!("The GitHub page could not be opened: {error}"));
+                }
+                ui.close();
+            }
             if cache.clicked()
                 && let Some(tools) = self.tools.clone()
             {
@@ -496,5 +528,143 @@ impl EditorApp {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "More options")
         });
         self.controls.insert("more-options", menu.rect);
+    }
+
+    pub(super) fn check_for_updates(&mut self) {
+        if self.update_attempted
+            || self.update_path.is_none()
+            || !self.updates.due(crate::updates::now())
+        {
+            return;
+        }
+        self.update_attempted = true;
+        let tx = self.tx.clone();
+        // Not joined on close: a slow network must never delay quitting.
+        std::thread::spawn(move || {
+            let _ = tx.send(Event::Update(crate::updates::check()));
+        });
+    }
+
+    pub(super) fn save_update_state(&self) {
+        if let Some(path) = &self.update_path {
+            let _ = self.updates.save(path);
+        }
+    }
+
+    /// The GitHub mark, resampled once per pixel scale so it stays crisp at menu size.
+    fn github_mark(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        let width = (14.0 * ctx.pixels_per_point()).round().max(1.0) as u32;
+        if self.github_mark.as_ref().is_none_or(|(w, _)| *w != width) {
+            let image =
+                image::load_from_memory(include_bytes!("../../../../../assets/github-mark.png"))
+                    .ok()?;
+            let height = (width * image.height()).div_ceil(image.width()).max(1);
+            let image = image
+                .resize_exact(width, height, image::imageops::FilterType::Lanczos3)
+                .to_rgba8();
+            let size = [image.width() as usize, image.height() as usize];
+            let color = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+            let texture = ctx.load_texture("github-mark", color, egui::TextureOptions::LINEAR);
+            self.github_mark = Some((width, texture));
+        }
+        self.github_mark
+            .as_ref()
+            .map(|(_, texture)| texture.clone())
+    }
+
+    /// A quiet header notice for a newer release: open its page or skip it.
+    fn update_notice(&mut self, ui: &mut egui::Ui) -> Option<Rect> {
+        let current = env!("CARGO_PKG_VERSION");
+        let release = self.updates.notice(current)?.clone();
+        let menu = theme::ghost_menu_button(ui, "Update available", None, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            // Indented like the menu rows below, so every line starts at one edge.
+            ui.horizontal(|ui| {
+                ui.add_space(theme::MENU_TEXT_INSET);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "Simple Video Editor v{} is available. You have v{current}.",
+                            release.version
+                        ))
+                        .color(theme::SECONDARY),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend),
+                );
+                ui.add_space(theme::MENU_TEXT_INSET);
+            });
+            ui.add_space(2.0);
+            let open = theme::menu_item(ui, "Open download page")
+                .on_hover_text("Open the release page on GitHub in your browser.");
+            self.controls.insert("update-open", open.rect);
+            if open.clicked() {
+                if let Err(error) = platform_windows::open_url(&release.url) {
+                    self.fail(format!("The download page could not be opened: {error}"));
+                }
+                ui.close();
+            }
+            let skip = theme::menu_item(ui, "Skip this version")
+                .on_hover_text("Hide this notice until a newer version is out.");
+            self.controls.insert("update-skip", skip.rect);
+            if skip.clicked() {
+                self.updates.skipped = Some(release.version.clone());
+                self.save_update_state();
+                ui.close();
+            }
+        });
+        let rect = menu.response.rect;
+        ui.painter()
+            .circle_filled(rect.right_top() + Vec2::new(-5.0, 6.0), 3.0, theme::SUGGEST);
+        menu.response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Update available")
+        });
+        self.controls.insert("update-notice", rect);
+        Some(rect)
+    }
+
+    /// Adds or removes this copy in the Windows "Open with" menu. Setup manages installed copies.
+    fn open_with_item(&mut self, ui: &mut egui::Ui) {
+        use platform_windows::OpenWithState;
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let state = self.open_with.state(&exe);
+        let (label, hint) = match &state {
+            OpenWithState::Installed => return,
+            OpenWithState::Off => (
+                "Add to \"Open with\"",
+                "List this editor under \"Open with\" for MP4, MKV, MOV, WebM, AVI and M4V videos, and open .sveproject files with it. Default apps stay unchanged.".to_owned(),
+            ),
+            OpenWithState::ThisCopy => (
+                "Remove from \"Open with\"",
+                "Remove this editor from \"Open with\". Your files and default apps stay unchanged.".to_owned(),
+            ),
+            OpenWithState::OtherCopy(path) => (
+                "Use this copy for \"Open with\"",
+                format!("\"Open with\" currently starts {}.", path.display()),
+            ),
+        };
+        let item = ui
+            .add_enabled_ui(!self.busy, |ui| theme::menu_item(ui, label))
+            .inner
+            .on_hover_text(hint);
+        self.controls.insert("open-with", item.rect);
+        if item.clicked() {
+            let removing = state == OpenWithState::ThisCopy;
+            let result = if removing {
+                self.open_with.unregister()
+            } else {
+                self.open_with.register(&exe)
+            };
+            match result {
+                Ok(()) if removing => self.set_transient_message("Removed from \"Open with\"", 3.5),
+                Ok(()) => self.set_transient_message(
+                    "Added to \"Open with\" for videos and .sveproject files",
+                    3.5,
+                ),
+                Err(error) => self.fail(format!("\"Open with\" could not be updated: {error}")),
+            }
+            ui.close();
+        }
     }
 }

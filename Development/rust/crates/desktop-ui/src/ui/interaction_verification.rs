@@ -439,6 +439,113 @@ impl EditorApp {
                         }
                         test.checks
                             .push("Atomic save, media re-probe and exact project roundtrip".into());
+                        // The split made two touching sections: crossfade them.
+                        let clips = self.editor.timeline().clips().to_vec();
+                        let mut metadata = self.editor.metadata().clone();
+                        metadata
+                            .adjustments
+                            .entry(clips[1].id)
+                            .or_default()
+                            .crossfade_in =
+                            (clips[0].duration().min(clips[1].duration()) * 0.5).min(1.0);
+                        self.metadata(metadata);
+                        let stored = self
+                            .editor
+                            .metadata()
+                            .adjustments
+                            .get(&clips[1].id)
+                            .is_some_and(|a| a.crossfade_in > 0.0);
+                        if !stored {
+                            return Err(format!(
+                                "The crossfade setting was not applied: {}",
+                                self.message
+                            )
+                            .into());
+                        }
+                        test.crossfade_started = Some(Instant::now());
+                        test.phase = VerifyPhase::CrossfadeRender;
+                    }
+                    VerifyPhase::CrossfadeRender => {
+                        if let Some(error) = &self.transitions.last_error {
+                            return Err(format!("Crossfade preview failed: {error}").into());
+                        }
+                        let windows = self.transitions.windows();
+                        let waited = test
+                            .crossfade_started
+                            .map_or(Duration::ZERO, |t| t.elapsed());
+                        let Some(&(start, duration, ready)) = windows.first() else {
+                            if waited > Duration::from_secs(5) {
+                                return Err(
+                                    "A crossfade between touching sections has no window".into()
+                                );
+                            }
+                            ctx.request_repaint();
+                            return Ok(());
+                        };
+                        if ready {
+                            test.checks.push(
+                                "Crossfade preview renders in the background with the export graph"
+                                    .into(),
+                            );
+                            self.seek(start + duration / 2.0);
+                            test.phase = VerifyPhase::CrossfadePlay;
+                        } else if waited > Duration::from_secs(30) {
+                            return Err("Crossfade preview did not render within 30 s".into());
+                        } else {
+                            ctx.request_repaint();
+                        }
+                    }
+                    VerifyPhase::CrossfadePlay
+                        if self.playback.as_ref().is_some_and(|p| {
+                            let status = p.status();
+                            status.ready
+                                && status.generation == self.generation
+                                && (!status.software || status.frame.is_some())
+                        }) =>
+                    {
+                        let status = self.playback.as_ref().unwrap().status();
+                        if !status
+                            .content_key
+                            .as_deref()
+                            .is_some_and(|key| key.starts_with("crossfade|"))
+                        {
+                            return Err("Preview inside a crossfade did not play its render".into());
+                        }
+                        if self.message == super::transport::TRANSITION_NOTICE {
+                            return Err(
+                                "The crossfade notice stayed after its preview was ready".into()
+                            );
+                        }
+                        let (start, duration, _) = self.transitions.windows()[0];
+                        if !(start..start + duration).contains(&self.playhead) {
+                            return Err(
+                                "Crossfade preview moved the playhead out of its span".into()
+                            );
+                        }
+                        test.checks.push(
+                            "Preview plays the rendered crossfade over its span of the timeline"
+                                .into(),
+                        );
+                        test.key(egui::Key::Z, true);
+                        test.phase = VerifyPhase::CrossfadeUndoVerify;
+                    }
+                    VerifyPhase::CrossfadeUndoVerify => {
+                        if self
+                            .editor
+                            .metadata()
+                            .adjustments
+                            .values()
+                            .any(|a| a.crossfade_in > 0.0)
+                        {
+                            return Err("Undo did not remove the crossfade".into());
+                        }
+                        if !self.transitions.windows().is_empty() {
+                            // The preview follows the project on its next frame.
+                            ctx.request_repaint();
+                            return Ok(());
+                        }
+                        test.checks
+                            .push("Undo removes the crossfade and its preview".into());
                         self.settings = true;
                         test.phase = VerifyPhase::RapidSeek(0);
                     }
@@ -674,6 +781,12 @@ impl EditorApp {
                     VerifyPhase::RulerOutsidePress if !self.playing => {
                         // Capture the ruler inside its fitted viewport before
                         // dragging beyond the end, where a new press cannot hit it.
+                        // Status messages can move the ruler, so read it again.
+                        let ruler = *self
+                            .controls
+                            .get("ruler")
+                            .ok_or("Missing ruler input surface")?;
+                        test.anchor = Some(Pos2::new(ruler.left(), ruler.center().y));
                         test.pointer(
                             test.anchor.unwrap()
                                 + Vec2::new(
@@ -697,9 +810,12 @@ impl EditorApp {
                     }
                     VerifyPhase::RulerOutsideVerify => {
                         if (self.playhead - self.preview_duration()).abs() > 1e-6 {
-                            return Err(
-                                "Held outside ruler did not clamp to the sequence end".into()
-                            );
+                            return Err(format!(
+                                "Held outside ruler did not clamp to the sequence end ({:.6} of {:.6})",
+                                self.playhead,
+                                self.preview_duration()
+                            )
+                            .into());
                         }
                         test.pointer(
                             test.anchor.unwrap()
@@ -1145,6 +1261,20 @@ impl EditorApp {
                         {
                             return Err("More options lost maintenance controls".into());
                         }
+                        // Every row shares one left edge; labels use one inset inside it.
+                        let rows = ["software-preview", "clear-cache", "check-updates", "github"];
+                        let Some(edges) = rows
+                            .iter()
+                            .map(|key| self.controls.get(key).map(|r| r.left()))
+                            .collect::<Option<Vec<_>>>()
+                        else {
+                            return Err("More options is missing the updates or GitHub row".into());
+                        };
+                        if edges.iter().any(|x| (x - edges[0]).abs() > 0.5) {
+                            return Err(
+                                format!("More options rows are misaligned: {edges:?}").into()
+                            );
+                        }
                         self.verify_video_overlays(ctx)?;
                         ctx.send_viewport_cmd(
                             egui::ViewportCommand::Screenshot(Default::default()),
@@ -1180,7 +1310,7 @@ impl EditorApp {
                                         );
                                     }
                                 }
-                                test.checks.push("More options retains software preview and cache maintenance without blanking preview".into());
+                                test.checks.push("More options retains software preview, cache maintenance, updates and GitHub on one aligned edge without blanking preview".into());
                                 test.phase = VerifyPhase::SoftwarePreviewEnablePress;
                             }
                         }
@@ -1249,6 +1379,110 @@ impl EditorApp {
                             );
                         }
                         test.checks.push("Preview modes switch and restore through real input without changing the project".into());
+                        test.phase = VerifyPhase::OpenWithMenuPress;
+                    }
+                    VerifyPhase::OpenWithMenuPress => {
+                        test.pointer(self.controls["more-options"].center(), Some(true));
+                        test.phase = VerifyPhase::OpenWithMenuRelease;
+                    }
+                    VerifyPhase::OpenWithMenuRelease => {
+                        test.pointer(self.controls["more-options"].center(), Some(false));
+                        test.phase = VerifyPhase::OpenWithItemPress;
+                    }
+                    VerifyPhase::OpenWithItemPress if self.controls.contains_key("open-with") => {
+                        test.pointer(self.controls["open-with"].center(), Some(true));
+                        test.phase = VerifyPhase::OpenWithItemRelease;
+                    }
+                    VerifyPhase::OpenWithItemRelease => {
+                        test.pointer(self.controls["open-with"].center(), Some(false));
+                        test.phase = VerifyPhase::OpenWithVerify;
+                    }
+                    // The menu closes on the frame after the click.
+                    VerifyPhase::OpenWithVerify if !self.controls.contains_key("open-with") => {
+                        use platform_windows::OpenWithState;
+                        let state = self.open_with.state(&std::env::current_exe()?);
+                        if !test.open_with_added {
+                            if state != OpenWithState::ThisCopy {
+                                return Err(format!(
+                                    "Add to \"Open with\" did not register this copy: {state:?} {}",
+                                    self.message
+                                )
+                                .into());
+                            }
+                            test.open_with_added = true;
+                            test.phase = VerifyPhase::OpenWithMenuPress;
+                        } else {
+                            if state != OpenWithState::Off {
+                                return Err(format!(
+                                    "Remove from \"Open with\" left a registration: {state:?} {}",
+                                    self.message
+                                )
+                                .into());
+                            }
+                            // Delete the private registry tree now rather than at exit.
+                            drop(std::mem::replace(
+                                &mut self.open_with,
+                                platform_windows::OpenWithRegistry::sandbox(&format!(
+                                    "verify-{}-unused",
+                                    std::process::id()
+                                )),
+                            ));
+                            test.checks.push("More options adds this copy to Open with and removes it again, in a private registry tree".into());
+                            test.phase = VerifyPhase::UpdateNoticeShow;
+                        }
+                    }
+                    // Offline: inject a newer release instead of asking GitHub.
+                    VerifyPhase::UpdateNoticeShow => {
+                        self.updates.enabled = true;
+                        self.updates.skipped = None;
+                        self.updates.latest = Some(crate::updates::Release {
+                            version: "99.0.0".into(),
+                            url: "https://github.com/Gimbuhh/Simple-Video-Editor/releases/tag/v99.0.0".into(),
+                        });
+                        test.phase = VerifyPhase::UpdateNoticePress;
+                    }
+                    VerifyPhase::UpdateNoticePress
+                        if self.controls.contains_key("update-notice") =>
+                    {
+                        test.pointer(self.controls["update-notice"].center(), Some(true));
+                        test.phase = VerifyPhase::UpdateNoticeRelease;
+                    }
+                    VerifyPhase::UpdateNoticeRelease => {
+                        test.pointer(self.controls["update-notice"].center(), Some(false));
+                        test.phase = VerifyPhase::UpdateSkipPress;
+                    }
+                    // A menu's first frame is a hidden sizing pass; press once it stays put.
+                    VerifyPhase::UpdateSkipPress if self.controls.contains_key("update-skip") => {
+                        let rect = self.controls["update-skip"];
+                        if test.update_skip_rect == Some(rect) {
+                            test.pointer(rect.center(), Some(true));
+                            test.phase = VerifyPhase::UpdateSkipRelease;
+                        } else {
+                            test.update_skip_rect = Some(rect);
+                        }
+                    }
+                    VerifyPhase::UpdateSkipRelease => {
+                        test.pointer(self.controls["update-skip"].center(), Some(false));
+                        test.phase = VerifyPhase::UpdateSkipVerify;
+                    }
+                    VerifyPhase::UpdateSkipVerify
+                        if !self.controls.contains_key("update-notice") =>
+                    {
+                        let saved = self
+                            .update_path
+                            .as_deref()
+                            .map(crate::updates::UpdateState::load)
+                            .ok_or("Update state has no test file")?;
+                        if self.updates.skipped.as_deref() != Some("99.0.0")
+                            || saved != self.updates
+                        {
+                            return Err(format!(
+                                "Skip this version was not applied and saved: {:?} vs {saved:?}",
+                                self.updates
+                            )
+                            .into());
+                        }
+                        test.checks.push("An available update shows a header notice that skips the version through real input and saves it".into());
                         test.phase = VerifyPhase::TimelineTabFocus;
                     }
                     VerifyPhase::TimelineTabFocus => {

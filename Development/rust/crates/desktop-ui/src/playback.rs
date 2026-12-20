@@ -303,19 +303,24 @@ impl Playback {
                                         }
                                         player.set(
                                             "vf",
-                                            &if software {
-                                                tools.preview_mpv_filter(
-                                                    source,
-                                                    &next.adjustment,
-                                                    &output,
-                                                )
-                                            } else {
-                                                tools.native_preview_mpv_filter(
-                                                    source,
-                                                    &next.adjustment,
-                                                    &output,
-                                                )
-                                            },
+                                            &media_engine::with_preview_fades(
+                                                if software {
+                                                    tools.preview_mpv_filter(
+                                                        source,
+                                                        &next.adjustment,
+                                                        &output,
+                                                    )
+                                                } else {
+                                                    tools.native_preview_mpv_filter(
+                                                        source,
+                                                        &next.adjustment,
+                                                        &output,
+                                                    )
+                                                },
+                                                &next.adjustment,
+                                                next.start,
+                                                next.end,
+                                            ),
                                         )?;
                                         player.set(
                                             "start",
@@ -643,7 +648,9 @@ impl Playback {
                             .as_ref()
                             .is_some_and(|r| r.playing && r.source.is_some());
                         if changed || playing {
-                            context.request_repaint();
+                            // A zero delay makes egui draw a second, settling frame for every
+                            // request; at this 60 Hz cadence that doubles the redraw rate.
+                            context.request_repaint_after(Duration::from_millis(1));
                         }
                         // Submissions and shutdown unpark immediately. A paused player
                         // needs only a slow display/HDR check, not continuous polling.
