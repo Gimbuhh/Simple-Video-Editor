@@ -349,6 +349,26 @@ pub fn is_foreground(owner: isize) -> bool {
     // SAFETY: `GetForegroundWindow` reads the active desktop HWND safely.
     unsafe { GetForegroundWindow() == owner }
 }
+/// Let the process this one hands a file to bring its window to the front.
+/// Windows only lets a process that the user just started, or that is in the
+/// foreground, pass this right on; elsewhere the call has no effect.
+pub fn allow_foreground_handoff() {
+    // SAFETY: plain call; ASFW_ANY grants the next foreground request.
+    unsafe {
+        AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+/// Restore a minimized top-level window and bring it to the front, as when the
+/// user opens a file in it.
+pub fn bring_to_front(owner: isize) {
+    // SAFETY: `owner` is the live top-level HWND created by the UI host.
+    unsafe {
+        if IsIconic(owner) != 0 {
+            ShowWindow(owner, SW_RESTORE);
+        }
+        SetForegroundWindow(owner);
+    }
+}
 
 /// Restored top-level window rectangle (Win32 workspace coordinates) and
 /// maximized state captured via `GetWindowPlacement`.

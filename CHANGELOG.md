@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.3.1 - 2026-12-20
+
+A patch update: videos opened with "Open with" go straight onto the timeline, and open as a new tab when the editor is already running. Tabs also close with a middle-click.
+
+### "Open with"
+
+- **Straight to the timeline** - Opening a video with **Open with** puts it on the timeline at 0:00, ready to trim and export, instead of only adding it to **Clips**. Dropping videos onto the editor's executable works the same way.
+- **New tab in the running editor** - When the editor is already open, an opened video arrives there as a new tab and the window comes to the front, instead of a second editor window opening.
+  - Selecting several videos and opening them together gives each its own tab in one window.
+  - Projects (`.sveproject`) still open in their own window.
+
+### Tabs
+
+- **Middle-click to close** - Middle-clicking a tab closes it, as in a browser. A tab with unsaved changes still asks first.
+
 ## v1.3.0 - 2026-12-20
 
 A feature and polish update introducing video fades and crossfades, a Windows installer, "Open with" support, update notices, and lower memory and CPU use.

@@ -20,6 +20,20 @@ This folder is the canonical Git checkout for the public repository:
 - Run repository checks and core/media checks for relevant changes. Run desktop UI checks for interaction/layout changes; GPU tests require compatible NVIDIA hardware. Report any unavailable checks accurately.
 - Preserve original recordings, saved trim boundaries, timeline gaps, and linked audio/video behavior.
 - Build the portable app with `Development/scripts/build.ps1 -Zip`. Do not replace a running app or stop the user's editor; use `-OutputName App-Updated` if needed.
+- Build and check a test package (portable ZIP and installer) with these commands, in this order. Details are in the "Portable build" and "Installer" sections of `docs/development.md`.
+
+  ```powershell
+  ./Development/scripts/build.ps1 -Zip -OutputName App-Updated
+  ./Development/scripts/build-installer.ps1 -AppDirectory App-Updated
+  ./Development/scripts/test-packaging.ps1
+  ./Development/scripts/verify-package.ps1 -OutputName App-Updated
+  ./Development/scripts/test-installer.ps1
+  ```
+
+  - The build writes `Releases/SimpleVideoEditor-<version>-win-x64.zip` and `-setup.exe`, each with a `.sha256` file, and removes the previous version's pair there once the new one passes its checks. Published GitHub releases are unaffected.
+  - `build-installer.ps1` packages the `App` folder unless `-AppDirectory` names another, so pass the same output as the build.
+  - These five commands run without showing editor windows. `test-installer.ps1` installs into a temporary folder for the current user and uninstalls again. It refuses to run while the editor is installed or registered for **Open with** on the account, so it leaves the user's own installation alone; report it as not run there.
+  - Checks that show editor windows are `verify-package.ps1 -Desktop`, `test-rust-desktop.ps1`, `test-rust-launch.ps1`, and the measurement and screenshot scripts.
 - After verifying a complete App bundle, `Development/scripts/clean.ps1 -BuildTools` removes reproducible build tools without removing the app or source.
 
 ## Releases

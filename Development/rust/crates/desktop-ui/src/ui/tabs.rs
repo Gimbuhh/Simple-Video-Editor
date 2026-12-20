@@ -268,6 +268,7 @@ impl EditorApp {
         let tx = self.tx.clone();
         let cancel = self.inbox_stop.clone();
         self.jobs.push(std::thread::spawn(move || {
+            let request = request;
             let result = (|| -> media_engine::Result<PreparedTab> {
                 let source = tools.probe(&request.path, SourceId(1), &cancel)?;
                 let mut metadata = ProjectMetadata::default();
@@ -359,11 +360,15 @@ impl EditorApp {
                 })
             })()
             .map_err(|e| e.to_string());
-            let _ = tx.send(Event::IncomingTabReady(result));
+            let _ = tx.send(Event::IncomingTabReady(result, request));
         }));
     }
 
-    pub(super) fn handle_incoming_tab_ready(&mut self, result: Result<PreparedTab, String>) {
+    pub(super) fn handle_incoming_tab_ready(
+        &mut self,
+        result: Result<PreparedTab, String>,
+        request: &crate::startup::IncomingClipRequest,
+    ) {
         self.incoming_tab_jobs = self.incoming_tab_jobs.saturating_sub(1);
         match result {
             Ok(prepared) => {
@@ -389,10 +394,25 @@ impl EditorApp {
                     let id = self.next_tab_id;
                     self.tab_order.push(id);
                     self.inactive_tabs.insert(id, slot);
+                    // "Open with" shows the new tab; Quick Clip keeps the current one.
+                    if request.activate {
+                        if self.busy || self.exporting {
+                            self.pending_tab_switch = Some(id);
+                        } else {
+                            self.switch_to_tab(id);
+                        }
+                    }
                 }
             }
+            Err(error) if error == "Operation canceled" => {}
             Err(error) => {
-                if error != "Operation canceled" {
+                if request.activate {
+                    let name = request.path.file_name().map_or_else(
+                        || request.path.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    self.set_message(format!("{name} could not be opened: {error}"));
+                } else {
                     self.set_message(format!("Quick-clip import failed: {error}"));
                 }
             }
@@ -574,7 +594,10 @@ impl EditorApp {
                                     icons::Icon::Close,
                                     close_fg,
                                 );
-                                if close_resp.clicked() && close_enabled {
+                                // Middle-click anywhere on a tab closes it, as in browsers.
+                                let middle_clicked =
+                                    resp.middle_clicked() || close_resp.middle_clicked();
+                                if (close_resp.clicked() || middle_clicked) && close_enabled {
                                     close_id = Some(tab_id);
                                 } else if resp
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)

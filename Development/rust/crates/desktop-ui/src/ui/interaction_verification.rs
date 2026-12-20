@@ -78,16 +78,28 @@ impl EditorApp {
                     test.checks.push("Normal project filename startup preserves recordings, trims, gaps and settings".into());
                 } else {
                     let paths = &test.launch_paths;
-                    if paths.len() != self.editor.metadata().sources.len()
-                        || paths.iter().zip(&self.editor.metadata().sources).any(
-                            |(path, source)| {
-                                !platform_windows::same_file(
-                                    path,
-                                    std::path::Path::new(&source.path),
-                                )
+                    // The startup files fill the first tab; later tabs come from handoffs.
+                    let first = self
+                        .tab_order
+                        .first()
+                        .copied()
+                        .unwrap_or(self.active_tab_id);
+                    let first_sources = if first == self.active_tab_id {
+                        &self.editor.metadata().sources
+                    } else {
+                        &self
+                            .inactive_tabs
+                            .get(&first)
+                            .ok_or("The first tab is missing")?
+                            .editor
+                            .metadata()
+                            .sources
+                    };
+                    if paths.len() != first_sources.len()
+                        || paths.iter().zip(first_sources).any(|(path, source)| {
+                            !platform_windows::same_file(path, std::path::Path::new(&source.path))
                                 .unwrap_or(false)
-                            },
-                        )
+                        })
                     {
                         return Err(format!(
                             "Normal media filename startup failed: {}",
@@ -98,10 +110,37 @@ impl EditorApp {
                     test.checks.push(
                         "Normal media filename startup imports every recording in order".into(),
                     );
+                    if expect_tabs > 1 {
+                        let opened = &self.editor.metadata().sources;
+                        if self.tab_order.last() != Some(&self.active_tab_id)
+                            || opened.len() != 1
+                            || paths.iter().any(|path| {
+                                platform_windows::same_file(
+                                    path,
+                                    std::path::Path::new(&opened[0].path),
+                                )
+                                .unwrap_or(false)
+                            })
+                            || self.editor.timeline().clips().len() != 1
+                        {
+                            return Err(
+                                "A video opened in the running editor did not become the active tab with its clip on the timeline"
+                                    .into(),
+                            );
+                        }
+                        test.checks.push(
+                            "A video opened while the editor runs arrives as the active new tab with its clip on the timeline"
+                                .into(),
+                        );
+                    }
                     if test.launch_add_to_timeline {
-                        let clip = self.editor.timeline().clips().first().cloned().ok_or(
-                            "Startup --add-to-timeline did not place the clip on the timeline",
-                        )?;
+                        let clip = self
+                            .editor
+                            .timeline()
+                            .clips()
+                            .first()
+                            .cloned()
+                            .ok_or("Startup did not place the opened clip on the timeline")?;
                         if clip.timeline_start.abs() > 1e-6 {
                             return Err(format!(
                                 "Startup clip was not anchored at 0:00 (timeline_start={})",
@@ -109,9 +148,8 @@ impl EditorApp {
                             )
                             .into());
                         }
-                        test.checks.push(
-                            "Startup --add-to-timeline places the clip anchored at 0:00".into(),
-                        );
+                        test.checks
+                            .push("Startup places the opened clip on the timeline at 0:00".into());
                         if test.launch_apply_suggestion {
                             let source = self
                                 .editor

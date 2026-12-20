@@ -1,12 +1,14 @@
 # User guide
 
-Simple Video Editor v1.2 edits local recordings non-destructively. It needs no .NET runtime. Install it, or run the portable app with the executable, bin and docs folders kept together.
+Simple Video Editor v1.3 edits local recordings non-destructively. It needs no .NET runtime. Install it, or run the portable app with the executable, bin and docs folders kept together.
 
 ## Installing
 
 Setup first asks who can use the editor. **Just me** installs to `%LOCALAPPDATA%\Programs\Simple Video Editor` without administrator rights; **Everyone on this PC** installs to Program Files after Windows asks for permission. You can change the folder on a later page. Optional components add Start menu and desktop shortcuts, list the editor under **Open with** for MP4, MKV, MOV, WebM, AVI and M4V files, and open `.sveproject` projects on double-click. Open with never changes a video type's default app; to make the editor the default, pick it under **Open with > Choose another app** and select **Always**. The editor also appears in **Settings > Apps > Default apps**.
 
 The portable app can do the same for your account without setup: **… > Add to "Open with"** lists it under **Open with** for those video types and opens `.sveproject` files with it, again without changing default apps. **Remove from "Open with"** undoes it. If you move or rename the portable folder, the next start from the new place updates the entry. When Open with starts another portable copy, **Use this copy for "Open with"** switches it. An installed editor manages Open with through setup, so the menu item does not appear there.
+
+Opening a video with **Open with** puts it on the timeline at 0:00, ready to trim and export. If the editor is already open, the video opens in a new tab there and the window comes to the front. Selecting several videos and opening them together gives each its own tab in one window. Projects (`.sveproject`) open as saved, in their own window.
 
 Running a newer (or the same) installer updates the installation in place and keeps your component choices. Setup never closes a running editor: save your work and close it, then choose Retry. The installer is not code-signed yet, so Windows SmartScreen may show *Windows protected your PC*; choose **More info**, then **Run anyway**.
 
@@ -18,7 +20,7 @@ Once a day at startup, the editor asks GitHub (`api.github.com`) for the latest 
 
 For scripted installs, `/S` installs silently for the current user. From an elevated prompt, add `/ALLUSERS` to install for everyone. `/D=<folder>` chooses the folder and must come last. `uninstall.exe /S` removes the editor silently and keeps settings, recovery data and previews.
 
-The empty workspace keeps only the essentials visible. Import starts the workflow; search, playback and timeline controls appear when useful. File contains New project, Open project, New tab, and Save as. Save stays in the toolbar, and the blue Export button stays at the top right. Export settings live in the Export tab of the right sidebar. The **…** menu (More options) contains Software preview, Clear generated cache, Add to "Open with" (portable copies only), Check for updates, GitHub (opens the project page in your browser), and Stream Deck setup…. Opening a menu keeps the video visible.
+The empty workspace keeps only the essentials visible. Import starts the workflow; search, playback and timeline controls appear when useful. File contains New project, Open project, New tab, and Save as. With several tabs open, close one with its × button or by middle-clicking it, as in a browser. Save stays in the toolbar, and the blue Export button stays at the top right. Export settings live in the Export tab of the right sidebar. The **…** menu (More options) contains Software preview, Clear generated cache, Add to "Open with" (portable copies only), Check for updates, GitHub (opens the project page in your browser), and Stream Deck setup…. Opening a menu keeps the video visible.
 
 The dark-charcoal studio workspace uses high-contrast text and Windows UI fonts when available, with a built-in font fallback. Recording names wrap to two lines; hover for the full filename and details. A narrow library and compact Trim sidebar leave more room for the video. Blue timeline edges identify the selected section and its trim handles.
 
@@ -26,7 +28,7 @@ The dark-charcoal studio workspace uses high-contrast text and Windows UI fonts 
 
 Import files or drop them into the window. Click a recording to preview it; double-click it, use Add to timeline, or drag it onto the timeline to add a section. Add all includes the entire library in library order, including search-hidden recordings, as one undoable edit. A hidden selection cannot be added by the single-recording button. Escape clears search.
 
-Dropping recordings from the library or File Explorer onto the timeline places linked sections at the drop point, choosing the nearest free space if needed. Dropping elsewhere imports into the library. You can also drop a project or recordings onto the executable, or pass filenames when launching it; a project opens with its saved trims and gaps, while recordings import in order.
+Dropping recordings from the library or File Explorer onto the timeline places linked sections at the drop point, choosing the nearest free space if needed. Dropping elsewhere imports into the library. You can also drop a project or recordings onto the executable, or pass filenames when launching it; a project opens with its saved trims and gaps, while recordings go onto the timeline in order from 0:00.
 
 Recordings keep a floating thumbnail outside the timeline. Over the timeline, a linked clip preview shows thumbnails and the actual drop position before release, including snapping and avoiding overlap. Hovering does not edit the project. Timeline video sections show sampled source frames that follow their trim and zoom; images load in the background.
 
