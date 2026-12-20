@@ -1,19 +1,45 @@
 # Changelog
 
-## Unreleased
+## v1.3.0 - 2026-12-20
 
-### Added
+A feature and polish update introducing video fades and crossfades, a Windows installer, "Open with" support, update notices, and lower memory and CPU use.
 
-- **Video fades and crossfades** - Each video section can fade in from black, fade out to black, or crossfade from the previous section, from the new **Fades** card in the Video tab. Crossfades are centered on the cut, keep the timeline length and every position, and carry linked audio across. Preview plays a background render of each crossfade.
-- **Installer** - A Windows installer is now offered beside the portable ZIP. It installs for just you without administrator rights or for everyone on the PC, adds optional Start menu and desktop shortcuts, lists the editor under **Open with** for MP4, MKV, MOV, WebM, AVI and M4V files without changing their default app, and opens `.sveproject` projects on double-click. Updates keep your choices and never close a running editor. Uninstalling keeps your projects, recordings and, unless you choose otherwise, your settings and recovery data. The installer is not code-signed yet.
-- **Open with for the portable app** - **… > Add to "Open with"** lists a portable copy under **Open with** for the same video types and opens `.sveproject` files with it, for your account only. It follows the copy when you move its folder, and **Remove from "Open with"** undoes it.
-- **Update notice** - When a newer version is published, **Update available** appears next to **Save** and opens its release page, or skips that version. The editor asks GitHub at most once a day at startup, never downloads anything itself, and the check can be turned off under **… > Check for updates**.
+### Overview
 
-### Fixed
+- **Video fades and crossfades** - Sections fade in from black, fade out to black, or crossfade from the previous section, and preview shows the result.
+- **Installer** - A Windows installer is offered beside the portable ZIP, for just you or for everyone on the PC.
+- **"Open with"** - The editor appears under **Open with** for common video types, from the installer or with one click in a portable copy.
+- **Update notice** - A quiet notice says when a newer version is out.
+- **Lighter on resources** - The editor uses about 50 MiB less memory on PCs with two graphics chips, and less CPU during playback, especially on high-refresh displays.
 
-- **White flash on close** - The editor no longer flashes white while it closes.
+### Video Fades and Crossfades
+
+- **Fades card** - **Fades** at the top of the Video tab fades a section in from black, out to black, or crossfades it from the previous section.
+  - A crossfade is centered on the cut, so the timeline length and every position stay the same, and linked audio crossfades with the picture.
+  - Fades preview directly. Each crossfade renders once in the background at preview size and plays in preview; until it is ready, preview shows a plain cut.
+  - Exports apply fades and crossfades with the same processing.
+- **Project compatibility** - Projects that use fades or crossfades save in a newer format that v1.2.0 and earlier refuse to open, so they never open without the effects. Projects without them still open in v1.2.0.
+
+### Installing and "Open with"
+
+- **Installer** - `SimpleVideoEditor-1.3.0-win-x64-setup.exe` installs for just you without administrator rights, or for everyone on the PC.
+  - Optional components add Start menu and desktop shortcuts, list the editor under **Open with** for MP4, MKV, MOV, WebM, AVI and M4V files, and open `.sveproject` projects on double-click. Default apps stay unchanged.
+  - Running a newer installer updates in place and keeps your choices. Setup never closes a running editor.
+  - Uninstalling from **Settings > Apps > Installed apps** keeps your projects and recordings, and keeps settings and recovery data unless you choose otherwise.
+  - The installer is not code-signed yet, so Windows SmartScreen may warn: choose **More info**, then **Run anyway**.
+- **Portable "Open with"** - **… > Add to "Open with"** lists a portable copy under **Open with** for the same video types, for your account only. It follows the copy when you move its folder, and **Remove from "Open with"** undoes it.
+
+### Update Notice
+
+- **Update available** - When a newer version is published, **Update available** appears next to **Save**. **Open download page** opens its release page, and **Skip this version** hides the notice until an even newer version is out.
+  - The editor asks GitHub at most once a day at startup. The request carries only the editor's version, and nothing is downloaded or installed automatically.
+  - **… > Check for updates** turns the check off.
+
+### Performance and Fixes
+
 - **Memory use** - The editor no longer keeps a graphics device open on every GPU in the PC (and on Windows' software renderer) while drawing with only one. On a PC with integrated and dedicated graphics, it uses about 50 MiB less memory.
-- **CPU use during playback** - The editor now redraws about 60 times a second while playing instead of at the monitor's refresh rate (and twice per new frame). Playing a 4K60 recording on a 360 Hz display uses about 15% of one CPU core instead of 54% with hardware preview, and about 92% instead of 127% with Software preview.
+- **CPU use during playback** - The editor redraws about 60 times a second while playing instead of at the monitor's refresh rate. Playing a 4K60 recording on a 360 Hz display uses about 14% of one CPU core instead of 55% with hardware preview, and about 100% instead of 137% with Software preview.
+- **White flash on close** - The editor no longer flashes white while it closes.
 
 ## v1.2.0 - 2026-12-06
 
