@@ -12,9 +12,13 @@ Running a newer (or the same) installer updates the installation in place and ke
 
 Uninstall from **Settings > Apps > Installed apps**. Uninstalling removes the editor, its shortcuts and its Open with and project registrations, and never touches your projects or recordings. Settings, window layout, unsaved project recovery and generated previews stay in `%LOCALAPPDATA%\SimpleVideoEditor` unless you tick them on the first uninstall page; portable copies of the editor share that folder.
 
+### Updates
+
+Once a day at startup, the editor asks GitHub (`api.github.com`) for the latest release. If it is newer than yours, **Update available** appears next to **Save**: **Open download page** opens the release page in your browser, and **Skip this version** hides the notice until an even newer one is out. Nothing is downloaded or installed automatically, and the request carries no project, recording or account information, only the editor's version. It uses Windows' proxy settings; a failed check stays silent and runs again at the next start. Turn checks off (or back on) under **… > Check for updates**. The choice lives in `%LOCALAPPDATA%\SimpleVideoEditor\updates.json`.
+
 For scripted installs, `/S` installs silently for the current user. From an elevated prompt, add `/ALLUSERS` to install for everyone. `/D=<folder>` chooses the folder and must come last. `uninstall.exe /S` removes the editor silently and keeps settings, recovery data and previews.
 
-The empty workspace keeps only the essentials visible. Import starts the workflow; search, playback and timeline controls appear when useful. File contains New project, Open project, New tab, and Save as. Save stays in the toolbar, and the blue Export button stays at the top right. Export settings live in the Export tab of the right sidebar. The **…** menu (More options) contains Software preview, Clear generated cache, Add to "Open with" (portable copies only), and Stream Deck setup…. Opening a menu keeps the video visible.
+The empty workspace keeps only the essentials visible. Import starts the workflow; search, playback and timeline controls appear when useful. File contains New project, Open project, New tab, and Save as. Save stays in the toolbar, and the blue Export button stays at the top right. Export settings live in the Export tab of the right sidebar. The **…** menu (More options) contains Software preview, Clear generated cache, Add to "Open with" (portable copies only), Check for updates, and Stream Deck setup…. Opening a menu keeps the video visible.
 
 The dark-charcoal studio workspace uses high-contrast text and Windows UI fonts when available, with a built-in font fallback. Recording names wrap to two lines; hover for the full filename and details. A narrow library and compact Trim sidebar leave more room for the video. Blue timeline edges identify the selected section and its trim handles.
 

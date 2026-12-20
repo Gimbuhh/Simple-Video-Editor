@@ -298,6 +298,12 @@ pub enum VerifyPhase {
     OpenWithItemPress,
     OpenWithItemRelease,
     OpenWithVerify,
+    UpdateNoticeShow,
+    UpdateNoticePress,
+    UpdateNoticeRelease,
+    UpdateSkipPress,
+    UpdateSkipRelease,
+    UpdateSkipVerify,
     TimelineTabFocus,
     TimelineEnterSelect,
     SectionMenuOverlayWait,
@@ -414,6 +420,8 @@ pub struct Verification {
     pub track_display: bool,
     pub crossfade_started: Option<Instant>,
     pub open_with_added: bool,
+    /// Last seen "Skip this version" bounds; a new menu settles before it is pressed.
+    pub update_skip_rect: Option<egui::Rect>,
 }
 impl Verification {
     pub fn arguments(launch: &crate::startup::LaunchOptions) -> Option<Self> {
@@ -482,6 +490,7 @@ impl Verification {
             audio_gain: 0.0,
             crossfade_started: None,
             open_with_added: false,
+            update_skip_rect: None,
             launch_files,
             launch_paths: launch.paths.clone(),
             launch_add_to_timeline: launch.add_to_timeline,

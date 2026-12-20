@@ -1,12 +1,14 @@
 //! Windows UI/file-system boundary. Editor rules remain outside this crate.
 mod diagnostics;
 mod display;
+mod http;
 mod ocr;
 mod open_with;
 mod ort;
 mod shell_com;
 pub use diagnostics::trace_verification_crashes;
 pub use display::{DisplayColor, display_color};
+pub use http::https_get;
 pub use ocr::{OcrSession, OcrTextLine};
 pub use open_with::{OPEN_WITH_VIDEO_TYPES, OpenWithRegistry, OpenWithState};
 pub use ort::{OrtFloatTensor, OrtSession};
@@ -810,6 +812,30 @@ pub fn reveal_in_explorer(path: &Path) -> io::Result<()> {
         .raw_arg(format!("/select,\"{escaped}\""))
         .spawn()?;
     Ok(())
+}
+
+/// Open an https:// address in the default browser.
+pub fn open_url(url: &str) -> io::Result<()> {
+    if !url.starts_with("https://") {
+        return Err(io::Error::other("Only https addresses can be opened"));
+    }
+    let (verb, target) = (wide("open".as_ref()), wide(url.as_ref()));
+    // SAFETY: NUL-terminated buffers live across the call; no owner window.
+    let result = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            0,
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        )
+    };
+    if result <= 32 {
+        Err(io::Error::other("The browser could not be opened"))
+    } else {
+        Ok(())
+    }
 }
 
 /// Return the current Windows user's Desktop folder (including OneDrive Desktop).

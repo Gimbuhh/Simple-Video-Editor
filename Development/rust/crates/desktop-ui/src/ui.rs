@@ -58,6 +58,7 @@ enum Event {
     },
     IncomingClip(crate::startup::IncomingClipRequest),
     IncomingTabReady(Result<tabs::PreparedTab, String>),
+    Update(Result<crate::updates::Release, String>),
 }
 #[derive(Clone)]
 struct EventSender {
@@ -149,6 +150,11 @@ pub struct EditorApp {
     transition_notice: bool,
     /// Per-user Open with registration; a private registry tree during verification.
     pub(super) open_with: platform_windows::OpenWithRegistry,
+    /// Update check state, saved to `update_path` (a test file during verification).
+    pub(super) updates: crate::updates::UpdateState,
+    pub(super) update_path: Option<PathBuf>,
+    /// At most one network check per launch, or per time the user turns checks on.
+    update_attempted: bool,
     recovery: Arc<Recovery>,
     recovery_saved: Option<SavedProject>,
     recovery_tick: Instant,
@@ -223,6 +229,15 @@ impl EditorApp {
                 let _ = registry.follow_moved_copy(&exe);
             }
             registry
+        };
+        // Verification never reaches the network; it injects a release instead.
+        let update_path = match &verification {
+            Some(test) => Some(test.directory.join("updates.json")),
+            None => crate::updates::state_path(),
+        };
+        let updates = match (&verification, &update_path) {
+            (None, Some(path)) => crate::updates::UpdateState::load(path),
+            _ => Default::default(),
         };
         let data = if let Some(test) = &verification {
             test.directory.join("data")
@@ -354,6 +369,9 @@ impl EditorApp {
             transition_request: None,
             transition_notice: false,
             open_with,
+            update_attempted: verification.is_some(),
+            updates,
+            update_path,
             recovery,
             recovery_saved: None,
             recovery_tick: Instant::now(),
@@ -1560,6 +1578,14 @@ impl EditorApp {
                         );
                     }
                 }
+                Event::Update(result) => {
+                    // Failures stay quiet; the next launch tries again.
+                    if let Ok(release) = result {
+                        self.updates.latest = Some(release);
+                        self.updates.checked = crate::updates::now();
+                        self.save_update_state();
+                    }
+                }
                 Event::Cache(result) => {
                     self.busy = false;
                     match result {
@@ -1847,6 +1873,7 @@ impl eframe::App for EditorApp {
             }
         }
         self.events(ctx);
+        self.check_for_updates();
         if self.tools.is_some()
             && !self.busy
             && self.startup_recovery.is_none()

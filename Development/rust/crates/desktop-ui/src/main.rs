@@ -3,6 +3,7 @@ mod audio_playback;
 mod playback;
 mod startup;
 mod ui;
+mod updates;
 mod verification;
 use eframe::egui;
 fn main() -> eframe::Result {

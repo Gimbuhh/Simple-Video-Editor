@@ -9,6 +9,10 @@ impl EditorApp {
             "software-preview",
             "clear-cache",
             "open-with",
+            "check-updates",
+            "update-notice",
+            "update-open",
+            "update-skip",
             "export-settings",
         ] {
             self.controls.remove(key);
@@ -156,6 +160,9 @@ impl EditorApp {
                             self.save(false);
                         }
                         right_edge = save_btn.rect.left() - 12.0;
+                        if let Some(notice) = self.update_notice(ui) {
+                            right_edge = notice.left() - 12.0;
+                        }
                     });
                 });
 
@@ -465,6 +472,18 @@ impl EditorApp {
                 .on_hover_text("Remove temporary thumbnails and waveforms to free disk space. Recordings and projects stay untouched.");
             self.controls.insert("clear-cache", cache.rect);
             self.open_with_item(ui);
+            let mut check = self.updates.enabled;
+            let updates = theme::menu_toggle(ui, &mut check, "Check for updates").on_hover_text(
+                "Once a day at startup, ask GitHub whether a newer version is out. Nothing is downloaded.",
+            );
+            self.controls.insert("check-updates", updates.rect);
+            if updates.changed() {
+                self.updates.enabled = check;
+                // Turning checks on asks now if a check is due; verification stays offline.
+                self.update_attempted = self.verification.is_some();
+                self.save_update_state();
+                ui.close();
+            }
             if cache.clicked()
                 && let Some(tools) = self.tools.clone()
             {
@@ -498,6 +517,72 @@ impl EditorApp {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "More options")
         });
         self.controls.insert("more-options", menu.rect);
+    }
+
+    pub(super) fn check_for_updates(&mut self) {
+        if self.update_attempted
+            || self.update_path.is_none()
+            || !self.updates.due(crate::updates::now())
+        {
+            return;
+        }
+        self.update_attempted = true;
+        let tx = self.tx.clone();
+        // Not joined on close: a slow network must never delay quitting.
+        std::thread::spawn(move || {
+            let _ = tx.send(Event::Update(crate::updates::check()));
+        });
+    }
+
+    pub(super) fn save_update_state(&self) {
+        if let Some(path) = &self.update_path {
+            let _ = self.updates.save(path);
+        }
+    }
+
+    /// A quiet header notice for a newer release: open its page or skip it.
+    fn update_notice(&mut self, ui: &mut egui::Ui) -> Option<Rect> {
+        let current = env!("CARGO_PKG_VERSION");
+        let release = self.updates.notice(current)?.clone();
+        let menu = theme::ghost_menu_button(ui, "Update available", None, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "Simple Video Editor v{} is available. You have v{current}.",
+                        release.version
+                    ))
+                    .color(theme::SECONDARY),
+                )
+                .wrap_mode(egui::TextWrapMode::Extend),
+            );
+            ui.add_space(2.0);
+            let open = theme::menu_item(ui, "Open download page")
+                .on_hover_text("Open the release page on GitHub in your browser.");
+            self.controls.insert("update-open", open.rect);
+            if open.clicked() {
+                if let Err(error) = platform_windows::open_url(&release.url) {
+                    self.fail(format!("The download page could not be opened: {error}"));
+                }
+                ui.close();
+            }
+            let skip = theme::menu_item(ui, "Skip this version")
+                .on_hover_text("Hide this notice until a newer version is out.");
+            self.controls.insert("update-skip", skip.rect);
+            if skip.clicked() {
+                self.updates.skipped = Some(release.version.clone());
+                self.save_update_state();
+                ui.close();
+            }
+        });
+        let rect = menu.response.rect;
+        ui.painter()
+            .circle_filled(rect.right_top() + Vec2::new(-5.0, 6.0), 3.0, theme::SUGGEST);
+        menu.response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Update available")
+        });
+        self.controls.insert("update-notice", rect);
+        Some(rect)
     }
 
     /// Adds or removes this copy in the Windows "Open with" menu. Setup manages installed copies.

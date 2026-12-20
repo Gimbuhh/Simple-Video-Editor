@@ -1414,8 +1414,62 @@ impl EditorApp {
                                 )),
                             ));
                             test.checks.push("More options adds this copy to Open with and removes it again, in a private registry tree".into());
-                            test.phase = VerifyPhase::TimelineTabFocus;
+                            test.phase = VerifyPhase::UpdateNoticeShow;
                         }
+                    }
+                    // Offline: inject a newer release instead of asking GitHub.
+                    VerifyPhase::UpdateNoticeShow => {
+                        self.updates.enabled = true;
+                        self.updates.skipped = None;
+                        self.updates.latest = Some(crate::updates::Release {
+                            version: "99.0.0".into(),
+                            url: "https://github.com/Gimbuhh/Simple-Video-Editor/releases/tag/v99.0.0".into(),
+                        });
+                        test.phase = VerifyPhase::UpdateNoticePress;
+                    }
+                    VerifyPhase::UpdateNoticePress
+                        if self.controls.contains_key("update-notice") =>
+                    {
+                        test.pointer(self.controls["update-notice"].center(), Some(true));
+                        test.phase = VerifyPhase::UpdateNoticeRelease;
+                    }
+                    VerifyPhase::UpdateNoticeRelease => {
+                        test.pointer(self.controls["update-notice"].center(), Some(false));
+                        test.phase = VerifyPhase::UpdateSkipPress;
+                    }
+                    // A menu's first frame is a hidden sizing pass; press once it stays put.
+                    VerifyPhase::UpdateSkipPress if self.controls.contains_key("update-skip") => {
+                        let rect = self.controls["update-skip"];
+                        if test.update_skip_rect == Some(rect) {
+                            test.pointer(rect.center(), Some(true));
+                            test.phase = VerifyPhase::UpdateSkipRelease;
+                        } else {
+                            test.update_skip_rect = Some(rect);
+                        }
+                    }
+                    VerifyPhase::UpdateSkipRelease => {
+                        test.pointer(self.controls["update-skip"].center(), Some(false));
+                        test.phase = VerifyPhase::UpdateSkipVerify;
+                    }
+                    VerifyPhase::UpdateSkipVerify
+                        if !self.controls.contains_key("update-notice") =>
+                    {
+                        let saved = self
+                            .update_path
+                            .as_deref()
+                            .map(crate::updates::UpdateState::load)
+                            .ok_or("Update state has no test file")?;
+                        if self.updates.skipped.as_deref() != Some("99.0.0")
+                            || saved != self.updates
+                        {
+                            return Err(format!(
+                                "Skip this version was not applied and saved: {:?} vs {saved:?}",
+                                self.updates
+                            )
+                            .into());
+                        }
+                        test.checks.push("An available update shows a header notice that skips the version through real input and saves it".into());
+                        test.phase = VerifyPhase::TimelineTabFocus;
                     }
                     VerifyPhase::TimelineTabFocus => {
                         if self.timeline_focus.is_some() {
