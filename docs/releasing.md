@@ -1,6 +1,6 @@
 # Releasing
 
-The private repository is [Gimbuhh/simple-video-editor](https://github.com/Gimbuhh/simple-video-editor). The application version in `Development/rust/crates/desktop-ui/Cargo.toml` owns executable metadata, project application-version fields and package names. Preserve previous releases and original project files for rollback; projects saved by v1.1 cannot be opened by v1.0.x.
+The public repository is [Gimbuhh/Simple-Video-Editor](https://github.com/Gimbuhh/Simple-Video-Editor). The application version in `Development/rust/crates/desktop-ui/Cargo.toml` owns executable metadata, project application-version fields and package names. Preserve previous releases and original project files for rollback; projects saved by v1.1 cannot be opened by v1.0.x.
 
 Review the [release checklist](release-readiness.md) before publishing. It records verified configurations, known limitations and outstanding hardware/accessibility coverage. Merge approval, release tagging and publication are separate steps described below.
 
