@@ -37,8 +37,9 @@ Both files are checksum-verified against `licenses/dependencies.json` before exe
 
 ## Rust desktop application
 
-The Rust application uses egui/eframe 0.32.3 with wgpu 25.0.2 (Direct3D 12), AccessKit and
-locked Cargo dependencies. Its package includes the resolved dependency versions
+The Rust application uses egui/eframe 0.33.3 with wgpu 27.0.1 (Direct3D 12), AccessKit and
+locked Cargo dependencies. Its `egui-wgpu` 0.33.3 (MIT OR Apache-2.0) carries a one-change
+patch kept with its license files in `Development/rust/patches/egui-wgpu`. Its package includes the resolved dependency versions
 and SPDX expressions in `licenses/rust-dependencies.md`, the matching crate
 license/notice files under `licenses/rust/`, and Rust toolchain library copyright
 notices. Embedded fonts have their own licenses: Hack's font notice, Noto Emoji's

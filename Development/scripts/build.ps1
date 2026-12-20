@@ -59,7 +59,8 @@ foreach($editorRustDocument in Get-ChildItem -LiteralPath (Join-Path $editorRust
     [IO.File]::WriteAllText($editorRustDocument.FullName,$editorRustText,[Text.UTF8Encoding]::new($false))
 }
 $editorRustLicenseRows=@()
-foreach ($editorRustDependency in $editorRustMetadata.packages | Where-Object source) {
+# Registry crates plus patched third-party copies (Development/rust/patches), which have no source.
+foreach ($editorRustDependency in $editorRustMetadata.packages | Where-Object { $_.source -or $_.manifest_path -match '[\\/]rust[\\/]patches[\\/]' }) {
     $editorRustLicenseRows += "| $($editorRustDependency.name) | $($editorRustDependency.version) | $($editorRustDependency.license) |"
     $editorRustDependencyRoot=Split-Path -Parent $editorRustDependency.manifest_path
     $editorRustDependencyLicenses=@(Get-ChildItem -LiteralPath $editorRustDependencyRoot -Recurse -File | Where-Object Name -Match '(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT|^OFL\.txt$|^UFL\.txt$|^Hack-Regular\.txt$)')

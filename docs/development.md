@@ -88,6 +88,8 @@ The workspace uses progressive disclosure: empty recordings hide search/add cont
 
 The build stages a complete bundle, checks version/native pins and licenses, then replaces only its chosen stopped App/App-* output. It refuses to overwrite a running editor. ZIP names derive from Cargo's application version. The current local Releases pair is replaced/pruned only after embedded version, layout and checksum checks pass; unrelated files remain untouched. Published release assets are never replaced.
 
+`Development/rust/patches` holds patched copies of third-party crates, applied with `[patch.crates-io]` and excluded from the workspace (so its lints and tests skip them). Each copy keeps its license files and a `PATCH.md` describing the change and when to drop it. The build lists them with the registry crates in `licenses/rust-dependencies.md`. Today the only one is `egui-wgpu`, which otherwise keeps a Direct3D 12 device alive for every adapter (both GPUs and the WARP rasterizer on a hybrid PC) and costs about 50 MiB of idle working set.
+
 ## Installer
 
 ```powershell

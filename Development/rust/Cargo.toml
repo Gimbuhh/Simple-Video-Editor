@@ -1,6 +1,7 @@
 [workspace]
 members = ["crates/editor-core", "crates/project-store", "crates/sve-inspect", "crates/media-path", "crates/native-mpv", "crates/sve-playback-lab", "crates/platform-windows", "crates/media-engine", "crates/sve-highlight", "crates/desktop-ui"]
 resolver = "2"
+exclude = ["patches"]
 
 # Private engine/tool crate version. The application version is authoritative
 # in crates/desktop-ui/Cargo.toml and owns portable executable metadata.
@@ -29,3 +30,7 @@ windows-sys = { version = "=0.52.0", features = ["Win32_Foundation", "Win32_UI_W
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# One-line memory fix in egui-wgpu; see patches/egui-wgpu/PATCH.md.
+[patch.crates-io]
+egui-wgpu = { path = "patches/egui-wgpu" }

@@ -48,4 +48,4 @@ Against that saving, a port would mean:
 - following the latest stable Rust, since GPUI has no MSRV, and absorbing breaking changes while GPUI is pre-1.0;
 - carrying fixes such as `WS_CLIPCHILDREN` for the native preview.
 
-The decision is to stay on egui. Reasons to revisit: GPUI stops redrawing idle windows on every vsync, or memory becomes the editor's main constraint. A cheaper next step for memory is to find what makes up egui's extra ~95 MiB at idle (the wgpu DX12 device, DirectComposition and font atlases) in the current app.
+The decision is to stay on egui. Reasons to revisit: GPUI stops redrawing idle windows on every vsync, or memory becomes the editor's main constraint. A follow-up found about half of egui's extra idle memory: egui-wgpu kept a Direct3D 12 device alive for every adapter. Patching that (v1.3.0) cut the editor's idle working set from about 160 to 107 MiB. Most of the remaining difference is the Direct3D 12 device and driver itself; wgpu has no Direct3D 11 backend to compare.
