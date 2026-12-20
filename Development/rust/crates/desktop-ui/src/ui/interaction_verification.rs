@@ -1261,6 +1261,20 @@ impl EditorApp {
                         {
                             return Err("More options lost maintenance controls".into());
                         }
+                        // Every row shares one left edge; labels use one inset inside it.
+                        let rows = ["software-preview", "clear-cache", "check-updates", "github"];
+                        let Some(edges) = rows
+                            .iter()
+                            .map(|key| self.controls.get(key).map(|r| r.left()))
+                            .collect::<Option<Vec<_>>>()
+                        else {
+                            return Err("More options is missing the updates or GitHub row".into());
+                        };
+                        if edges.iter().any(|x| (x - edges[0]).abs() > 0.5) {
+                            return Err(
+                                format!("More options rows are misaligned: {edges:?}").into()
+                            );
+                        }
                         self.verify_video_overlays(ctx)?;
                         ctx.send_viewport_cmd(
                             egui::ViewportCommand::Screenshot(Default::default()),
@@ -1296,7 +1310,7 @@ impl EditorApp {
                                         );
                                     }
                                 }
-                                test.checks.push("More options retains software preview and cache maintenance without blanking preview".into());
+                                test.checks.push("More options retains software preview, cache maintenance, updates and GitHub on one aligned edge without blanking preview".into());
                                 test.phase = VerifyPhase::SoftwarePreviewEnablePress;
                             }
                         }

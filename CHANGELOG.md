@@ -29,17 +29,19 @@ A feature and polish update introducing video fades and crossfades, a Windows in
   - The installer is not code-signed yet, so Windows SmartScreen may warn: choose **More info**, then **Run anyway**.
 - **Portable "Open with"** - **… > Add to "Open with"** lists a portable copy under **Open with** for the same video types, for your account only. It follows the copy when you move its folder, and **Remove from "Open with"** undoes it.
 
-### Update Notice
+### Updates and GitHub
 
 - **Update available** - When a newer version is published, **Update available** appears next to **Save**. **Open download page** opens its release page, and **Skip this version** hides the notice until an even newer version is out.
   - The editor asks GitHub at most once a day at startup. The request carries only the editor's version, and nothing is downloaded or installed automatically.
   - **… > Check for updates** turns the check off.
+- **GitHub** - **… > GitHub** opens the project's GitHub page in your browser.
 
 ### Performance and Fixes
 
 - **Memory use** - The editor no longer keeps a graphics device open on every GPU in the PC (and on Windows' software renderer) while drawing with only one. On a PC with integrated and dedicated graphics, it uses about 50 MiB less memory.
 - **CPU use during playback** - The editor redraws about 60 times a second while playing instead of at the monitor's refresh rate. Playing a 4K60 recording on a 360 Hz display uses about 14% of one CPU core instead of 55% with hardware preview, and about 100% instead of 137% with Software preview.
 - **White flash on close** - The editor no longer flashes white while it closes.
+- **Menu alignment** - Labels in the **…** menu and the update notice now start at the same edge, with or without a switch beside them.
 
 ## v1.2.0 - 2026-12-06
 

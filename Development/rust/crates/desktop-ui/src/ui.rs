@@ -155,6 +155,8 @@ pub struct EditorApp {
     pub(super) update_path: Option<PathBuf>,
     /// At most one network check per launch, or per time the user turns checks on.
     update_attempted: bool,
+    /// GitHub mark for the More options menu, sized for the current pixel scale.
+    pub(super) github_mark: Option<(u32, egui::TextureHandle)>,
     recovery: Arc<Recovery>,
     recovery_saved: Option<SavedProject>,
     recovery_tick: Instant,
@@ -370,6 +372,7 @@ impl EditorApp {
             transition_notice: false,
             open_with,
             update_attempted: verification.is_some(),
+            github_mark: None,
             updates,
             update_path,
             recovery,

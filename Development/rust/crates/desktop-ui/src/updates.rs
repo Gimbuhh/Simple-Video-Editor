@@ -8,6 +8,8 @@ use std::{
 
 const HOST: &str = "api.github.com";
 const LATEST: &str = "/repos/Gimbuhh/simple-video-editor/releases/latest";
+/// The project page that **… > GitHub** opens.
+pub const REPOSITORY: &str = "https://github.com/Gimbuhh/Simple-Video-Editor";
 /// Release pages the notice may open.
 const RELEASES: &str = "https://github.com/Gimbuhh/simple-video-editor/releases/";
 pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);

@@ -10,6 +10,7 @@ impl EditorApp {
             "clear-cache",
             "open-with",
             "check-updates",
+            "github",
             "update-notice",
             "update-open",
             "update-skip",
@@ -484,6 +485,16 @@ impl EditorApp {
                 self.save_update_state();
                 ui.close();
             }
+            let mark = self.github_mark(ui.ctx());
+            let github = theme::menu_item_with_mark(ui, "GitHub", mark.as_ref())
+                .on_hover_text("Open the project's GitHub page in your browser.");
+            self.controls.insert("github", github.rect);
+            if github.clicked() {
+                if let Err(error) = platform_windows::open_url(crate::updates::REPOSITORY) {
+                    self.fail(format!("The GitHub page could not be opened: {error}"));
+                }
+                ui.close();
+            }
             if cache.clicked()
                 && let Some(tools) = self.tools.clone()
             {
@@ -540,22 +551,48 @@ impl EditorApp {
         }
     }
 
+    /// The GitHub mark, resampled once per pixel scale so it stays crisp at menu size.
+    fn github_mark(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        let width = (14.0 * ctx.pixels_per_point()).round().max(1.0) as u32;
+        if self.github_mark.as_ref().is_none_or(|(w, _)| *w != width) {
+            let image =
+                image::load_from_memory(include_bytes!("../../../../../assets/github-mark.png"))
+                    .ok()?;
+            let height = (width * image.height()).div_ceil(image.width()).max(1);
+            let image = image
+                .resize_exact(width, height, image::imageops::FilterType::Lanczos3)
+                .to_rgba8();
+            let size = [image.width() as usize, image.height() as usize];
+            let color = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+            let texture = ctx.load_texture("github-mark", color, egui::TextureOptions::LINEAR);
+            self.github_mark = Some((width, texture));
+        }
+        self.github_mark
+            .as_ref()
+            .map(|(_, texture)| texture.clone())
+    }
+
     /// A quiet header notice for a newer release: open its page or skip it.
     fn update_notice(&mut self, ui: &mut egui::Ui) -> Option<Rect> {
         let current = env!("CARGO_PKG_VERSION");
         let release = self.updates.notice(current)?.clone();
         let menu = theme::ghost_menu_button(ui, "Update available", None, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!(
-                        "Simple Video Editor v{} is available. You have v{current}.",
-                        release.version
-                    ))
-                    .color(theme::SECONDARY),
-                )
-                .wrap_mode(egui::TextWrapMode::Extend),
-            );
+            // Indented like the menu rows below, so every line starts at one edge.
+            ui.horizontal(|ui| {
+                ui.add_space(theme::MENU_TEXT_INSET);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "Simple Video Editor v{} is available. You have v{current}.",
+                            release.version
+                        ))
+                        .color(theme::SECONDARY),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend),
+                );
+                ui.add_space(theme::MENU_TEXT_INSET);
+            });
             ui.add_space(2.0);
             let open = theme::menu_item(ui, "Open download page")
                 .on_hover_text("Open the release page on GitHub in your browser.");
