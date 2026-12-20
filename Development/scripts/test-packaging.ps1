@@ -29,7 +29,7 @@ try {
     $editorOutput = Join-Path $editorTests 'Releases'
     $editorBadDirectory = Join-Path $editorTests 'bad-input'
     New-Item -ItemType Directory -Path $editorOutput,$editorBadDirectory -Force | Out-Null
-    foreach ($name in @('SimpleVideoEditor-0.0.1-win-x64.zip','SimpleVideoEditor-0.0.1-win-x64.zip.sha256','SimpleVideoEditor-win-x64.zip','SimpleVideoEditor-win-x64.zip.sha256')) {
+    foreach ($name in @('SimpleVideoEditor-0.0.1-win-x64.zip','SimpleVideoEditor-0.0.1-win-x64.zip.sha256','SimpleVideoEditor-win-x64.zip','SimpleVideoEditor-win-x64.zip.sha256','SimpleVideoEditor-0.0.2-win-x64-portable.zip','SimpleVideoEditor-0.0.2-win-x64-portable.zip.sha256')) {
         'previous package' | Set-Content -LiteralPath (Join-Path $editorOutput $name)
     }
     'unrelated data' | Set-Content -LiteralPath (Join-Path $editorOutput 'personal-project.zip')
@@ -37,16 +37,20 @@ try {
     'invalid package' | Set-Content -LiteralPath $editorBadZip
     ('0' * 64 + "  $editorPackageName") | Set-Content -LiteralPath ($editorBadZip + '.sha256')
     Expect-PackageRejection { Publish-EditorLocalPackage $editorBadZip $editorOutput $editorVersion } 'Portable checksum mismatch.' 'A damaged replacement is rejected before replacing the previous package'
-    Assert-Packaging ((Get-ChildItem -LiteralPath $editorOutput -File).Count -eq 5 -and (Get-Content -LiteralPath (Join-Path $editorOutput 'SimpleVideoEditor-0.0.1-win-x64.zip') -Raw).Trim() -eq 'previous package') 'Failed replacement preserves the previous files and their contents'
+    Assert-Packaging ((Get-ChildItem -LiteralPath $editorOutput -File).Count -eq 7 -and (Get-Content -LiteralPath (Join-Path $editorOutput 'SimpleVideoEditor-0.0.1-win-x64.zip') -Raw).Trim() -eq 'previous package') 'Failed replacement preserves the previous files and their contents'
 
     Publish-EditorLocalPackage $editorSource $editorOutput $editorVersion
     Assert-EditorCurrentPackage $editorOutput $editorVersion
-    Assert-Packaging ((Get-ChildItem -LiteralPath $editorOutput -File).Count -eq 3) 'Successful replacement removes stale versioned and unversioned package pairs'
+    Assert-Packaging ((Get-ChildItem -LiteralPath $editorOutput -File).Count -eq 3) 'Successful replacement removes stale portable, legacy and unversioned package pairs'
     Assert-Packaging ((Get-Content -LiteralPath (Join-Path $editorOutput 'personal-project.zip') -Raw).Trim() -eq 'unrelated data') 'Package cleanup preserves unrelated files'
     $editorStaleZip = Join-Path $editorOutput 'SimpleVideoEditor-0.0.1-win-x64.zip'
     'stale package' | Set-Content -LiteralPath $editorStaleZip
     Expect-PackageRejection { Assert-EditorCurrentPackage $editorOutput $editorVersion } 'only the current version' 'Verification rejects a stale package left beside the current one'
     Remove-Item -LiteralPath $editorStaleZip
+    $editorLegacyZip = Join-Path $editorOutput (Get-EditorLegacyPackageName $editorVersion)
+    'legacy package' | Set-Content -LiteralPath $editorLegacyZip
+    Expect-PackageRejection { Assert-EditorCurrentPackage $editorOutput $editorVersion } 'only the current version' 'Verification rejects a same-version ZIP with the legacy name beside the current one'
+    Remove-Item -LiteralPath $editorLegacyZip
 
     Remove-Item -LiteralPath $editorBadZip
     $editorRealArchive = [IO.Compression.ZipFile]::OpenRead($editorSource)

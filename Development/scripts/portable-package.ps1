@@ -1,6 +1,17 @@
 function Get-EditorPackageName([string]$Version) {
     if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid portable package version.' }
+    return "SimpleVideoEditor-$Version-win-x64-portable.zip"
+}
+
+# Name used through v1.3.1 builds; v1.3.0 and v1.3.1 release assets were renamed to the portable name.
+function Get-EditorLegacyPackageName([string]$Version) {
+    if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid portable package version.' }
     return "SimpleVideoEditor-$Version-win-x64.zip"
+}
+
+# Matches current, legacy and unversioned portable ZIPs and their checksums.
+function Test-EditorPackageFileName([string]$Name) {
+    return $Name -match '^SimpleVideoEditor(?:-\d+\.\d+\.\d+)?-win-x64(?:-portable)?\.zip(?:\.sha256)?$'
 }
 
 function Assert-EditorPackage([string]$Path, [string]$Version) {
@@ -38,7 +49,7 @@ function Publish-EditorLocalPackage([string]$Path, [string]$Directory, [string]$
     }
     Assert-EditorPackage $destination $Version
     foreach ($file in Get-ChildItem -LiteralPath $directoryPath -File) {
-        if ($file.Name -match '^SimpleVideoEditor(?:-\d+\.\d+\.\d+)?-win-x64\.zip(?:\.sha256)?$' -and $file.FullName -notin @($destination, ($destination + '.sha256'))) {
+        if ((Test-EditorPackageFileName $file.Name) -and $file.FullName -notin @($destination, ($destination + '.sha256'))) {
             if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($file.FullName)) -ne $directoryPath) { throw 'Package cleanup escapes its output directory.' }
             Remove-Item -LiteralPath $file.FullName -Force
         }
@@ -47,7 +58,7 @@ function Publish-EditorLocalPackage([string]$Path, [string]$Directory, [string]$
 
 function Assert-EditorCurrentPackage([string]$Directory, [string]$Version) {
     $name = Get-EditorPackageName $Version
-    $packages = @(Get-ChildItem -LiteralPath $Directory -File | Where-Object { $_.Name -match '^SimpleVideoEditor(?:-\d+\.\d+\.\d+)?-win-x64\.zip(?:\.sha256)?$' } | ForEach-Object Name)
+    $packages = @(Get-ChildItem -LiteralPath $Directory -File | Where-Object { Test-EditorPackageFileName $_.Name } | ForEach-Object Name)
     if (@(Compare-Object @($name, ($name + '.sha256')) $packages).Count) { throw 'The package directory must contain only the current version ZIP and checksum.' }
 }
 

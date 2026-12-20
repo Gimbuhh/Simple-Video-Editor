@@ -94,8 +94,8 @@ jobs:
         with:
           name: SimpleVideoEditor-win-x64
           path: |
-            Releases/SimpleVideoEditor-*-win-x64.zip
-            Releases/SimpleVideoEditor-*-win-x64.zip.sha256
+            Releases/SimpleVideoEditor-*-win-x64-portable.zip
+            Releases/SimpleVideoEditor-*-win-x64-portable.zip.sha256
             Releases/SimpleVideoEditor-*-win-x64-setup.exe
             Releases/SimpleVideoEditor-*-win-x64-setup.exe.sha256
           retention-days: 7

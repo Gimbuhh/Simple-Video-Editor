@@ -30,7 +30,7 @@ This folder is the canonical Git checkout for the public repository:
   ./Development/scripts/test-installer.ps1
   ```
 
-  - The build writes `Releases/SimpleVideoEditor-<version>-win-x64.zip` and `-setup.exe`, each with a `.sha256` file, and removes the previous version's pair there once the new one passes its checks. Published GitHub releases are unaffected.
+  - The build writes `Releases/SimpleVideoEditor-<version>-win-x64-portable.zip` and `SimpleVideoEditor-<version>-win-x64-setup.exe`, each with a `.sha256` file, and removes the previous version's pair there once the new one passes its checks. Published GitHub releases are unaffected.
   - `build-installer.ps1` packages the `App` folder unless `-AppDirectory` names another, so pass the same output as the build.
   - These five commands run without showing editor windows. `test-installer.ps1` installs into a temporary folder for the current user and uninstalls again. It refuses to run while the editor is installed or registered for **Open with** on the account, so it leaves the user's own installation alone; report it as not run there.
   - Checks that show editor windows are `verify-package.ps1 -Desktop`, `test-rust-desktop.ps1`, `test-rust-launch.ps1`, and the measurement and screenshot scripts.
@@ -40,7 +40,7 @@ This folder is the canonical Git checkout for the public repository:
 
 - Follow `docs/releasing.md`; keep native dependency pins and license notices together.
 - Label release versions with a `v` prefix in changelog headings (`## v<version> - <date>`), release titles (`Simple Video Editor v<version>`), and prose. Keep numeric version fields, release-note filenames, and ZIP names unprefixed.
-- Generate package names from the authoritative app version: `SimpleVideoEditor-<version>-win-x64.zip`, `SimpleVideoEditor-<version>-win-x64-setup.exe`, and a checksum for each. Local `Releases/` must retain only the current ZIP pair and installer pair; remove older generated packages only after the replacement passes version, layout, and checksum checks. Never infer app version from a filename alone.
+- Generate package names from the authoritative app version: `SimpleVideoEditor-<version>-win-x64-portable.zip`, `SimpleVideoEditor-<version>-win-x64-setup.exe`, and a checksum for each. Local `Releases/` must retain only the current ZIP pair and installer pair; remove older generated packages only after the replacement passes version, layout, and checksum checks. Never infer app version from a filename alone.
 - Run `Development/scripts/test-packaging.ps1`, `Development/scripts/test-installer.ps1`, and portable-package verification before a release. Preserve previously published GitHub releases and their assets.
 - Keep the release named by `MediaMirrorTag` available: its portable ZIP restores the exact native dependencies if upstream rolling downloads disappear.
 - Future tag workflows prepare draft releases. Publish only with user authorization and after verification.
