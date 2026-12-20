@@ -57,7 +57,10 @@ enum Event {
         result: Result<media_engine::HighlightReport, String>,
     },
     IncomingClip(crate::startup::IncomingClipRequest),
-    IncomingTabReady(Result<tabs::PreparedTab, String>),
+    IncomingTabReady(
+        Result<tabs::PreparedTab, String>,
+        crate::startup::IncomingClipRequest,
+    ),
     Update(Result<crate::updates::Release, String>),
 }
 #[derive(Clone)]
@@ -191,6 +194,8 @@ pub struct EditorApp {
     inactive_tabs: BTreeMap<u64, tabs::TabSlot>,
     inbox_stop: Cancel,
     pending_incoming: Vec<crate::startup::IncomingClipRequest>,
+    /// A tab opened with "Open with" while the editor was busy; shown when free.
+    pending_tab_switch: Option<u64>,
     incoming_tab_jobs: usize,
     left_collapsed: bool,
     inspector_tab: usize,
@@ -410,6 +415,7 @@ impl EditorApp {
             inactive_tabs: BTreeMap::new(),
             inbox_stop,
             pending_incoming: Vec::new(),
+            pending_tab_switch: None,
             incoming_tab_jobs: 0,
             left_collapsed,
             inspector_tab: 0,
@@ -1655,10 +1661,13 @@ impl EditorApp {
                     );
                 }
                 Event::IncomingClip(request) => {
+                    if request.activate {
+                        platform_windows::bring_to_front(self.owner);
+                    }
                     self.spawn_incoming_clip_tab(request);
                 }
-                Event::IncomingTabReady(result) => {
-                    self.handle_incoming_tab_ready(result);
+                Event::IncomingTabReady(result, request) => {
+                    self.handle_incoming_tab_ready(result, &request);
                 }
             }
         }
@@ -1876,6 +1885,12 @@ impl eframe::App for EditorApp {
             }
         }
         self.events(ctx);
+        if !self.busy
+            && !self.exporting
+            && let Some(id) = self.pending_tab_switch.take()
+        {
+            self.switch_to_tab(id);
+        }
         self.check_for_updates();
         if self.tools.is_some()
             && !self.busy

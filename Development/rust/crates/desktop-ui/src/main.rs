@@ -47,6 +47,15 @@ fn main() -> eframe::Result {
         }
     }
     let inbox_enabled = !verify_desktop && (!launch_verify || custom_inbox);
+    // Videos opened by filename ("Open with", dropping onto the exe, the command
+    // line) go straight onto the timeline; projects open as projects.
+    let opened_videos = !quick_clip_launch
+        && !verify_desktop
+        && !launch.paths.is_empty()
+        && !launch.paths.iter().any(|path| startup::is_project(path));
+    if opened_videos {
+        launch.add_to_timeline = true;
+    }
     if inbox_enabled
         && quick_clip_launch
         && !launch.paths.is_empty()
@@ -54,15 +63,18 @@ fn main() -> eframe::Result {
     {
         let mut all_handed_off = true;
         for path in &launch.paths {
-            if !startup::try_handoff(
+            if startup::try_handoff(
                 &root,
                 &startup::IncomingClipRequest {
                     path: path.clone(),
                     add_to_timeline: launch.add_to_timeline,
                     suggest_highlight: launch.suggest_highlight,
                     apply_suggestion: launch.apply_suggestion,
+                    activate: false,
                 },
-            ) {
+            )
+            .is_none()
+            {
                 all_handed_off = false;
                 break;
             }
@@ -71,11 +83,50 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
-    let quick_clip_host = if inbox_enabled {
-        startup::quick_clip_inbox_root().and_then(|root| startup::QuickClipHost::try_claim(&root))
-    } else {
-        None
-    };
+    let mut quick_clip_host = None;
+    if inbox_enabled
+        && opened_videos
+        && let Some(root) = startup::quick_clip_inbox_root()
+    {
+        // Open each video as a new tab in a running editor. Several files opened
+        // together start several processes at once: the first claims the inbox
+        // and the others hand their files to it.
+        platform_windows::allow_foreground_handoff();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut remaining = std::mem::take(&mut launch.paths);
+        while !remaining.is_empty() {
+            let request = startup::IncomingClipRequest {
+                path: remaining[0].clone(),
+                add_to_timeline: true,
+                suggest_highlight: false,
+                apply_suggestion: false,
+                activate: true,
+            };
+            if let Some(file) = startup::try_handoff(&root, &request) {
+                if !startup::wait_for_handoff(&file, std::time::Duration::from_secs(10)) {
+                    break;
+                }
+                remaining.remove(0);
+            } else if let Some(host) = startup::QuickClipHost::try_claim(&root) {
+                quick_clip_host = Some(host);
+                break;
+            } else if std::time::Instant::now() >= deadline {
+                break;
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        if remaining.is_empty() {
+            // Keep the foreground right alive until the editor has used it.
+            std::thread::sleep(std::time::Duration::from_millis(750));
+            return Ok(());
+        }
+        launch.paths = remaining;
+    }
+    if quick_clip_host.is_none() && inbox_enabled {
+        quick_clip_host = startup::quick_clip_inbox_root()
+            .and_then(|root| startup::QuickClipHost::try_claim(&root));
+    }
     let icon = image::load_from_memory_with_format(
         include_bytes!("../../../../assets/app-icon.png"),
         image::ImageFormat::Png,

@@ -168,6 +168,10 @@ pub struct IncomingClipRequest {
     pub add_to_timeline: bool,
     pub suggest_highlight: bool,
     pub apply_suggestion: bool,
+    /// Opened by the user (for example with "Open with"): bring the running
+    /// editor to the front and switch to the new tab. Quick Clip leaves this
+    /// off so a game keeps focus.
+    pub activate: bool,
 }
 
 pub fn quick_clip_inbox_root() -> Option<PathBuf> {
@@ -300,6 +304,10 @@ impl QuickClipHost {
                         .get("applySuggestion")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false),
+                    activate: value
+                        .get("activate")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                 });
             }
         }
@@ -308,8 +316,9 @@ impl QuickClipHost {
 }
 
 /// Hand an incoming clip off to an already-running Simple Video Editor instance.
-/// Returns `true` if a live host received the request, `false` if no host is running.
-pub fn try_handoff(root: &Path, request: &IncomingClipRequest) -> bool {
+/// Returns the queued request file if a live host holds the inbox, or `None`
+/// if no host is running.
+pub fn try_handoff(root: &Path, request: &IncomingClipRequest) -> Option<PathBuf> {
     let lock_path = root.join("host.lock");
     match fs::OpenOptions::new()
         .read(true)
@@ -318,13 +327,13 @@ pub fn try_handoff(root: &Path, request: &IncomingClipRequest) -> bool {
         .open(&lock_path)
     {
         // Either no lock file exists or we acquired it exclusively -> no live host.
-        Ok(_) => return false,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+        Ok(_) => return None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => {}
     }
     let inbox = root.join("inbox");
     if fs::create_dir_all(&inbox).is_err() {
-        return false;
+        return None;
     }
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -341,18 +350,34 @@ pub fn try_handoff(root: &Path, request: &IncomingClipRequest) -> bool {
         "addToTimeline": request.add_to_timeline,
         "suggestHighlight": request.suggest_highlight,
         "applySuggestion": request.apply_suggestion,
+        "activate": request.activate,
     });
     let Ok(bytes) = serde_json::to_vec(&payload) else {
-        return false;
+        return None;
     };
     if fs::write(&tmp, bytes).is_err() {
-        return false;
+        return None;
     }
     if fs::rename(&tmp, &final_path).is_err() {
         let _ = fs::remove_file(&tmp);
-        return false;
+        return None;
     }
-    true
+    Some(final_path)
+}
+
+/// Wait until the running editor has picked up a handed-off request. If it
+/// does not within `timeout`, withdraw the request so the caller can open the
+/// file itself; returns whether the editor took it.
+pub fn wait_for_handoff(request_file: &Path, timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if !request_file.exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Removal fails only if the editor took the file in the meantime.
+    fs::remove_file(request_file).is_err()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -768,18 +793,54 @@ mod tests {
             add_to_timeline: true,
             suggest_highlight: true,
             apply_suggestion: true,
+            activate: false,
         };
-        assert!(!try_handoff(&root, &request));
+        assert!(try_handoff(&root, &request).is_none());
 
         let host = QuickClipHost::try_claim(&root).expect("First host should claim lock");
         assert!(QuickClipHost::try_claim(&root).is_none());
-        assert!(try_handoff(&root, &request));
+        assert!(try_handoff(&root, &request).is_some());
         let drained = host.drain_requests();
         assert_eq!(drained, vec![request.clone()]);
         assert!(host.drain_requests().is_empty());
 
         drop(host);
-        assert!(!try_handoff(&root, &request));
+        assert!(try_handoff(&root, &request).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn opened_files_wait_for_the_running_editor_or_withdraw_the_request() {
+        let root =
+            std::env::temp_dir().join(format!("sve-open-with-test-{}", project_store::unique_id()));
+        let request = IncomingClipRequest {
+            path: PathBuf::from("D:/Videos/clip.mp4"),
+            add_to_timeline: true,
+            suggest_highlight: false,
+            apply_suggestion: false,
+            activate: true,
+        };
+        let host = QuickClipHost::try_claim(&root).expect("host lock");
+
+        // A responsive editor takes the request and keeps the activate flag.
+        let file = try_handoff(&root, &request).expect("queued");
+        let drained = std::thread::scope(|scope| {
+            let drain = scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                host.drain_requests()
+            });
+            assert!(wait_for_handoff(&file, Duration::from_secs(5)));
+            drain.join().unwrap()
+        });
+        assert_eq!(drained, vec![request.clone()]);
+
+        // An editor that never drains: the request is withdrawn, not left behind.
+        let file = try_handoff(&root, &request).expect("queued");
+        assert!(!wait_for_handoff(&file, Duration::from_millis(200)));
+        assert!(!file.exists());
+        assert!(host.drain_requests().is_empty());
+
+        drop(host);
         let _ = fs::remove_dir_all(&root);
     }
 
