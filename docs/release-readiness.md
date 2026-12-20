@@ -1,33 +1,35 @@
-# v1.1.0 release checklist — 2026-11-03
+# v1.3.0 release checklist - 2026-12-20
 
-v1.1.0 introduces the Rust implementation and the editing features described in the changelog and release notes. This checklist records verification and compatibility coverage for the release. PR #8 tracks the source changes; merging and publishing follow the [release procedure](releasing.md).
+v1.3.0 adds video fades and crossfades, a Windows installer beside the portable ZIP, "Open with" for installed and portable copies, an update notice, a GitHub link in More options, and lower memory and playback CPU use. PR #14 was squash-merged as `9c2be8f`, tagged `v1.3.0` and published on 2026-12-20 after the checks below. Merging and publishing follow the [release procedure](releasing.md).
 
 ## Software verification
 
-The runtime built from `1c4b736` passes core checks, all 14 NVIDIA/media checks and 350 desktop assertions. Additional native/software UI-scale runs pass 79 assertions and 40 layouts at 100–200%. Indoor/outdoor Fortnite comparisons and a 24-seek production preview benchmark also pass. Windows CI passes on that source revision. Later revisions require their own passing CI before merge. Earlier broader recovery and startup results retain their recorded executable hashes. Results and exact executable hashes are recorded in the [status ledger](rust-rewrite-status.md); generated recordings and full reports remain in ignored artifacts.
+The release executable (SHA-256 `660A1D2F304B4C088A9107159818795ECD9A0340DEB9F06942B715805E3F0516`) comes from the published portable ZIP. Gates marked "release executable" ran against that file; the others ran on the merged source or on a candidate build whose later changes touch only menu code. Generated recordings and full reports remain in ignored artifacts.
 
-| Gate | Scope |
+| Gate | Scope and result |
 | --- | --- |
-| Core and persistence | Formatting, strict Clippy, workspace tests, compatibility readers, exact trims/gaps, atomic save/recovery, undo/redo and release inspector. |
-| Native media and NVIDIA exports | SDR/PQ/HLG, scene-aware and CPU color conversion, geometry, exact/VFR stepping, mixed audio, gain/fades, black audio tails, cancellation and unchanged sources. |
-| Desktop interaction | Native/software preview, audible selected-track playback, timeline drops, cursor/trim behavior, relinking and audio-tail scrubbing. Rendered layouts cover 100–200% app scale. |
-| Failure recovery | Missing audio endpoint, native-to-software fallback and release of old players/caches on project reset. |
-| Startup and portable package | Repeated isolated startup, ordinary filename opening, Unicode relocation, version/checksum/native pins/licenses, no .NET runtime and nine packaging safeguards. |
-| Windows CI | The final feature-branch revision must pass before merge. Local passing checks do not substitute for that revision's CI result. |
+| Core and persistence | Formatting, strict Clippy, workspace tests, contracts and the release inspector pass on the merged source. Video fade and crossfade tests cover touching-section rules, kept frames and positions, and rendered pixels. |
+| Native media and NVIDIA exports | All 44 GPU media checks and all 9 playback checks pass on the v1.3.0 candidate. |
+| Desktop interaction | Native and software preview at 100-200% app scale pass on the release executable: 44, 44, 44 and 51 native checks and 45, 45, 45 and 52 software checks for the SDR, PQ, HLG and audio fixtures. They include the crossfade preview render, adding and removing "Open with" in a private registry tree, the update notice and its skip action, and More options row alignment. |
+| Failure recovery | Native-to-software fallback (46 to 53 checks per case) and a missing audio endpoint (44 to 53 checks per case) pass in all 16 cases on the release executable. |
+| Startup and portable package | 100 isolated startups pass on the release executable. The downloaded release ZIP passes layout, checksum, embedded version, native pins, no-.NET startup, relocation, persistence, export and playback checks. The nine packaging safeguards pass. Native pins are unchanged since v1.2.0. |
+| Installer | Silent per-user install, update and uninstall pass locally (49 checks). The release workflow repeats them elevated, including the all-users install. The installer is not code-signed. |
+| Windows CI | The final PR revision `d2287d7` and the `v1.3.0` tag workflow pass. Local passing checks do not substitute for that revision's CI result. |
 
-The [C#/Rust comparison](rust-csharp-comparison.md) records measured benefits and memory tradeoffs. The rewrite uses a smaller portable package and hardware preview where supported; it does not promise lower memory use in every workflow.
+The [changelog](../CHANGELOG.md) records the v1.2.0 to v1.3.0 memory and playback CPU measurements and their hardware. The [GPUI evaluation](gpui-evaluation.md) explains why the editor stays on egui.
 
 ## Physical acceptance
 
-The user confirms HDR appearance on the current display and improved HDR-to-SDR conversion. The separate Windows/NVIDIA game-switch recording issue is confirmed external to this project. Earlier automated native/software HDR/SDR monitor round trips passed without changing Windows settings; that setup used two 96-DPI monitors. These results do not cover mixed-DPI transitions.
+The user installed and tested the v1.3.0 installer on an NVIDIA RTX PC with Windows HDR enabled. Manual Windows HDR toggles, genuine mixed-DPI transitions and a complete screen-reader workflow remain unverified. App scaling, framebuffer comparisons and accessibility-tree checks establish narrower contracts. These are outstanding acceptance checks, not confirmed defects or certified configurations.
 
-Manual Windows HDR toggles, genuine mixed-DPI transitions and a complete screen-reader workflow remain unverified. App scaling, framebuffer comparisons and accessibility-tree checks establish narrower contracts. These are outstanding acceptance checks, not confirmed defects or certified configurations.
+On one HDR OLED monitor driven by NVIDIA with multiplane overlays, the automated desktop checks made the monitor go black briefly, and other apps did the same. Turning overlays off in Windows (`OverlayTestMode` = 5) stopped it. This is treated as an external display issue that the checks trigger often because they rebuild and resize the preview surface many times in a row.
 
-NVIDIA can separately recognize the editor as a game. A [per-editor driver exclusion](nvidia-capture.md) resolves that classification on the tested machine without changing game/capture settings. It is optional machine configuration using an undocumented vendor flag, not a portable app-wide guarantee. Isolated SDR/HDR/software launches and profile rollback pass; game/editor transitions with active replay still require a matched live test.
+NVIDIA can separately recognize the editor as a game. A [per-editor driver exclusion](nvidia-capture.md) resolves that classification on the tested machine without changing game/capture settings. It is optional machine configuration using an undocumented vendor flag, not a portable app-wide guarantee.
 
 ## Merge, release and rollback
 
-- Finish testing the packaged App and explicitly approve the PR merge after its checks pass. PR #8 remains open until then.
-- Create a version tag only from the merged main commit. The workflow prepares a draft; publishing requires separate authorization.
-- Preserve published v1.0.x releases, the pinned native-dependency mirror and original projects. Projects saved by v1.1 cannot be opened by v1.0.x.
-- Sections join with hard cuts. Transitions, music-file import and additional audio mixing lanes remain later work.
+- PR #14 was squash-merged after the user tested the installer and approved the merge, and its checks passed.
+- The `v1.3.0` tag points at the merged `main` commit. The workflow prepared a draft; its assets, checksums and description were verified before publication was authorized.
+- Preserve published releases, the pinned native-dependency mirror (`MediaMirrorTag`) and original projects. Projects that use fades or crossfades cannot be opened by v1.2.0 and earlier; projects saved by v1.1 and later cannot be opened by v1.0.x.
+- The update notice starts with v1.3.0, so v1.2.0 users learn about this release only from GitHub.
+- Video sections support fade to and from black and crossfades. Other transition styles, music-file import and additional audio mixing lanes remain later work.
